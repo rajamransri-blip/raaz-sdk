@@ -1,0 +1,1376 @@
+name: Build & Push RAAZ Always-On SDK (AAR + JAR)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-raaz-sdk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Gradle Project Files
+        run: |
+          mkdir -p raaz-sdk/src/main/java/com/raaz/sdk/engine
+          mkdir -p raaz-sdk/src/main/java/com/raaz/sdk/server
+          mkdir -p raaz-sdk/src/main/java/com/raaz/sdk/telegram
+          mkdir -p raaz-sdk/src/main/java/com/raaz/sdk/service
+          mkdir -p raaz-sdk/src/main/java/com/raaz/sdk/receiver
+          mkdir -p releases
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "RAAZ-Always-On-SDK"
+          include ':raaz-sdk'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.library' version '8.5.2' apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat << 'EOF' > .gitignore
+          .gradle/
+          build/
+          */build/
+          local.properties
+          .idea/
+          EOF
+
+      - name: Generate RAAZ SDK Module Gradle & Manifest
+        run: |
+          cat << 'EOF' > raaz-sdk/build.gradle
+          plugins {
+              id 'com.android.library'
+          }
+
+          android {
+              namespace 'com.raaz.sdk'
+              compileSdk 34
+
+              defaultConfig {
+                  minSdk 24
+                  consumerProguardFiles "consumer-rules.pro"
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                      proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+          }
+
+          dependencies {
+          }
+          EOF
+
+          cat << 'EOF' > raaz-sdk/consumer-rules.pro
+          -keep class com.raaz.sdk.** { *; }
+          EOF
+
+          cat << 'EOF' > raaz-sdk/proguard-rules.pro
+          -keep class com.raaz.sdk.** { *; }
+          EOF
+
+          cat << 'EOF' > raaz-sdk/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+              <application>
+                  <service
+                      android:name="com.raaz.sdk.service.ServiceEngine"
+                      android:enabled="true"
+                      android:exported="false"
+                      android:foregroundServiceType="dataSync" />
+
+                  <receiver
+                      android:name="com.raaz.sdk.receiver.BootManager"
+                      android:enabled="true"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                          <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                          <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                      </intent-filter>
+                  </receiver>
+              </application>
+
+          </manifest>
+          EOF
+
+      - name: Generate RAAZ SDK Core Config & Engines
+        run: |
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/RaazConfig.java
+          package com.raaz.sdk;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+
+          public class RaazConfig {
+              private static final String PREFS = "raaz_sdk_prefs";
+
+              public static final String DEFAULT_BOT_TOKEN = "7630015663:AAHw-nYvbDamHjdcqrsBk2dw1bifSDllTLE";
+              public static final int DEFAULT_PORT = 8080;
+
+              public String telegramBotToken = DEFAULT_BOT_TOKEN;
+              public String authorizedChatIds = "";
+              public String supabaseUrl = "";
+              public String supabaseAnonKey = "";
+              public String updateManifestUrl = "";
+              public int serverPort = DEFAULT_PORT;
+              public boolean autoStartOnBoot = true;
+              public String notificationTitle = "RAAZ Always-On SDK";
+
+              public static RaazConfig load(Context context) {
+                  SharedPreferences sp = context.getApplicationContext()
+                          .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  RaazConfig c = new RaazConfig();
+                  String savedToken = sp.getString("bot_token", "");
+                  c.telegramBotToken = (savedToken == null || savedToken.trim().isEmpty())
+                          ? DEFAULT_BOT_TOKEN
+                          : savedToken.trim();
+                  c.authorizedChatIds = sp.getString("auth_chats", "");
+                  c.supabaseUrl = sp.getString("supabase_url", "");
+                  c.supabaseAnonKey = sp.getString("supabase_key", "");
+                  c.updateManifestUrl = sp.getString("update_url", "");
+                  c.serverPort = sp.getInt("server_port", DEFAULT_PORT);
+                  c.autoStartOnBoot = sp.getBoolean("auto_boot", true);
+                  c.notificationTitle = sp.getString("notif_title", "RAAZ Always-On SDK");
+                  return c;
+              }
+
+              public void save(Context context) {
+                  SharedPreferences sp = context.getApplicationContext()
+                          .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  String finalToken = (telegramBotToken == null || telegramBotToken.trim().isEmpty())
+                          ? DEFAULT_BOT_TOKEN
+                          : telegramBotToken.trim();
+                  sp.edit()
+                          .putString("bot_token", finalToken)
+                          .putString("auth_chats", authorizedChatIds != null ? authorizedChatIds.trim() : "")
+                          .putString("supabase_url", supabaseUrl != null ? supabaseUrl.trim() : "")
+                          .putString("supabase_key", supabaseAnonKey != null ? supabaseAnonKey.trim() : "")
+                          .putString("update_url", updateManifestUrl != null ? updateManifestUrl.trim() : "")
+                          .putInt("server_port", serverPort > 1024 && serverPort < 65535 ? serverPort : DEFAULT_PORT)
+                          .putBoolean("auto_boot", autoStartOnBoot)
+                          .putString("notif_title", notificationTitle != null ? notificationTitle : "RAAZ Always-On SDK")
+                          .apply();
+              }
+          }
+          EOF
+
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/engine/LogManager.java
+          package com.raaz.sdk.engine;
+
+          import android.util.Log;
+          import org.json.JSONArray;
+          import java.text.SimpleDateFormat;
+          import java.util.ArrayList;
+          import java.util.Date;
+          import java.util.LinkedList;
+          import java.util.List;
+          import java.util.Locale;
+
+          public class LogManager {
+              private static final int MAX_LOGS = 400;
+              private static final LinkedList<String> LOGS = new LinkedList<>();
+              private static final SimpleDateFormat SDF = new SimpleDateFormat("HH:mm:ss", Locale.US);
+
+              public static synchronized void log(String tag, String message) {
+                  String entry = "[" + SDF.format(new Date()) + "] [" + tag + "] " + message;
+                  LOGS.addFirst(entry);
+                  while (LOGS.size() > MAX_LOGS) {
+                      LOGS.removeLast();
+                  }
+                  Log.i("RAAZSDK-" + tag, message);
+              }
+
+              public static synchronized List<String> getLogs(int limit) {
+                  List<String> out = new ArrayList<>();
+                  int count = 0;
+                  for (String s : LOGS) {
+                      out.add(s);
+                      count++;
+                      if (count >= limit) break;
+                  }
+                  return out;
+              }
+
+              public static synchronized String getLogsAsText(int limit) {
+                  StringBuilder sb = new StringBuilder();
+                  for (String s : getLogs(limit)) {
+                      sb.append(s).append("\n");
+                  }
+                  return sb.length() == 0 ? "No logs yet." : sb.toString();
+              }
+
+              public static synchronized JSONArray getLogsAsJson(int limit) {
+                  JSONArray arr = new JSONArray();
+                  for (String s : getLogs(limit)) {
+                      arr.put(s);
+                  }
+                  return arr;
+              }
+
+              public static synchronized void clear() {
+                  LOGS.clear();
+                  log("SYSTEM", "Logs cleared");
+              }
+          }
+          EOF
+
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/engine/SecurityEngine.java
+          package com.raaz.sdk.engine;
+
+          import com.raaz.sdk.RaazConfig;
+
+          public class SecurityEngine {
+              public static boolean isAuthorizedTelegramUser(RaazConfig config, String chatId) {
+                  if (chatId == null || chatId.isEmpty()) return false;
+                  if (config == null || config.authorizedChatIds == null || config.authorizedChatIds.trim().isEmpty()) {
+                      return true;
+                  }
+                  String[] allowed = config.authorizedChatIds.split(",");
+                  for (String id : allowed) {
+                      if (id.trim().equals(chatId.trim())) {
+                          return true;
+                      }
+                  }
+                  LogManager.log("SECURITY", "Blocked unauthorized Telegram chatId: " + chatId);
+                  return false;
+              }
+          }
+          EOF
+
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/engine/NetworkManager.java
+          package com.raaz.sdk.engine;
+
+          import android.content.Context;
+          import android.net.ConnectivityManager;
+          import android.net.Network;
+          import android.net.NetworkCapabilities;
+          import java.net.Inet4Address;
+          import java.net.InetAddress;
+          import java.net.NetworkInterface;
+          import java.util.Collections;
+          import java.util.List;
+
+          public class NetworkManager {
+              public static String getLocalIpAddress() {
+                  try {
+                      List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
+                      for (NetworkInterface intf : interfaces) {
+                          if (!intf.isUp() || intf.isLoopback()) continue;
+                          List<InetAddress> addrs = Collections.list(intf.getInetAddresses());
+                          for (InetAddress addr : addrs) {
+                              if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
+                                  String ip = addr.getHostAddress();
+                                  if (ip != null && !ip.startsWith("127.")) {
+                                      return ip;
+                                  }
+                              }
+                          }
+                      }
+                  } catch (Exception e) {
+                      LogManager.log("NETWORK", "IP lookup error: " + e.getMessage());
+                  }
+                  return "127.0.0.1";
+              }
+
+              public static boolean isOnline(Context context) {
+                  try {
+                      ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+                      if (cm == null) return false;
+                      Network net = cm.getActiveNetwork();
+                      if (net == null) return false;
+                      NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                      return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                  } catch (Exception e) {
+                      return false;
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/engine/ConfigEngine.java
+          package com.raaz.sdk.engine;
+
+          import android.content.Context;
+          import com.raaz.sdk.RaazConfig;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.BufferedReader;
+          import java.io.InputStreamReader;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+
+          public class ConfigEngine {
+              private static volatile String lastRemoteSyncStatus = "Local Config Active";
+
+              public static String getLastSyncStatus() {
+                  return lastRemoteSyncStatus;
+              }
+
+              public static void syncRemoteConfigAsync(final Context context) {
+                  new Thread(() -> {
+                      RaazConfig config = RaazConfig.load(context);
+                      if (config.supabaseUrl == null || config.supabaseUrl.isEmpty()
+                              || config.supabaseAnonKey == null || config.supabaseAnonKey.isEmpty()) {
+                          lastRemoteSyncStatus = "Local Only (Supabase not set)";
+                          return;
+                      }
+                      HttpURLConnection conn = null;
+                      try {
+                          String base = config.supabaseUrl.endsWith("/")
+                                  ? config.supabaseUrl.substring(0, config.supabaseUrl.length() - 1)
+                                  : config.supabaseUrl;
+                          URL url = new URL(base + "/rest/v1/raaz_config?select=*&limit=1");
+                          conn = (HttpURLConnection) url.openConnection();
+                          conn.setRequestMethod("GET");
+                          conn.setConnectTimeout(8000);
+                          conn.setReadTimeout(8000);
+                          conn.setRequestProperty("apikey", config.supabaseAnonKey);
+                          conn.setRequestProperty("Authorization", "Bearer " + config.supabaseAnonKey);
+                          conn.setRequestProperty("Accept", "application/json");
+
+                          int code = conn.getResponseCode();
+                          if (code >= 200 && code < 300) {
+                              BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                              StringBuilder sb = new StringBuilder();
+                              String line;
+                              while ((line = br.readLine()) != null) sb.append(line);
+                              br.close();
+
+                              JSONArray arr = new JSONArray(sb.toString());
+                              if (arr.length() > 0) {
+                                  JSONObject row = arr.getJSONObject(0);
+                                  if (row.has("server_port")) config.serverPort = row.optInt("server_port", config.serverPort);
+                                  if (row.has("auto_boot")) config.autoStartOnBoot = row.optBoolean("auto_boot", config.autoStartOnBoot);
+                                  if (row.has("authorized_chat_ids") && !row.isNull("authorized_chat_ids")) {
+                                      config.authorizedChatIds = row.optString("authorized_chat_ids", config.authorizedChatIds);
+                                  }
+                                  config.save(context);
+                              }
+                              lastRemoteSyncStatus = "Supabase Synced OK";
+                              LogManager.log("CONFIG", "Supabase remote config synced");
+                          } else {
+                              lastRemoteSyncStatus = "Supabase HTTP " + code;
+                              LogManager.log("CONFIG", "Supabase sync HTTP " + code);
+                          }
+                      } catch (Exception e) {
+                          lastRemoteSyncStatus = "Sync Error: " + e.getMessage();
+                          LogManager.log("CONFIG", "Supabase sync failed: " + e.getMessage());
+                      } finally {
+                          if (conn != null) conn.disconnect();
+                      }
+                  }, "RaazConfigSync").start();
+              }
+          }
+          EOF
+
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/engine/UpdateManager.java
+          package com.raaz.sdk.engine;
+
+          import android.content.Context;
+          import com.raaz.sdk.RAAZSDK;
+          import com.raaz.sdk.RaazConfig;
+          import org.json.JSONObject;
+          import java.io.BufferedReader;
+          import java.io.InputStreamReader;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+
+          public class UpdateManager {
+              public static String checkUpdateSync(Context context) {
+                  RaazConfig config = RaazConfig.load(context);
+                  if (config.updateManifestUrl == null || config.updateManifestUrl.isEmpty()) {
+                      return "Current Version: v" + RAAZSDK.VERSION + "\nStatus: Up to date.";
+                  }
+                  HttpURLConnection conn = null;
+                  try {
+                      URL url = new URL(config.updateManifestUrl);
+                      conn = (HttpURLConnection) url.openConnection();
+                      conn.setConnectTimeout(8000);
+                      conn.setReadTimeout(8000);
+                      int code = conn.getResponseCode();
+                      if (code >= 200 && code < 300) {
+                          BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                          StringBuilder sb = new StringBuilder();
+                          String line;
+                          while ((line = br.readLine()) != null) sb.append(line);
+                          br.close();
+                          JSONObject json = new JSONObject(sb.toString());
+                          String latest = json.optString("version", RAAZSDK.VERSION);
+                          String downloadUrl = json.optString("download_url", "");
+                          if (!latest.equals(RAAZSDK.VERSION)) {
+                              return "Update Available: v" + latest + "\nCurrent: v" + RAAZSDK.VERSION + "\nDownload: " + downloadUrl;
+                          }
+                          return "Up to date! Running latest v" + RAAZSDK.VERSION;
+                      }
+                      return "Update check failed (HTTP " + code + ")";
+                  } catch (Exception e) {
+                      return "Update check error: " + e.getMessage();
+                  } finally {
+                      if (conn != null) conn.disconnect();
+                  }
+              }
+          }
+          EOF
+
+      - name: Generate Local Server, Telegram Bot Client, Service, Boot Receiver & Public SDK API
+        run: |
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/server/LocalServer.java
+          package com.raaz.sdk.server;
+
+          import android.content.Context;
+          import com.raaz.sdk.RAAZSDK;
+          import com.raaz.sdk.RaazConfig;
+          import com.raaz.sdk.engine.ConfigEngine;
+          import com.raaz.sdk.engine.LogManager;
+          import com.raaz.sdk.engine.NetworkManager;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.BufferedReader;
+          import java.io.InputStreamReader;
+          import java.io.OutputStream;
+          import java.net.InetSocketAddress;
+          import java.net.ServerSocket;
+          import java.net.Socket;
+          import java.nio.charset.StandardCharsets;
+          import java.util.Collections;
+          import java.util.HashSet;
+          import java.util.LinkedList;
+          import java.util.Set;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+          import java.util.concurrent.atomic.AtomicInteger;
+
+          public class LocalServer {
+              private final Context context;
+              private final int port;
+              private ServerSocket serverSocket;
+              private volatile boolean running = false;
+              private ExecutorService executor;
+              private final Set<String> clients = Collections.synchronizedSet(new HashSet<>());
+              private final LinkedList<Integer> activityHistory = new LinkedList<>();
+              private final AtomicInteger totalRequests = new AtomicInteger(0);
+
+              public LocalServer(Context context, int port) {
+                  this.context = context.getApplicationContext();
+                  this.port = port;
+                  for (int i = 0; i < 16; i++) {
+                      activityHistory.add(15 + (i % 5) * 6);
+                  }
+              }
+
+              public void start() {
+                  if (running) return;
+                  running = true;
+                  executor = Executors.newCachedThreadPool();
+                  executor.execute(() -> {
+                      try {
+                          serverSocket = new ServerSocket();
+                          serverSocket.setReuseAddress(true);
+                          serverSocket.bind(new InetSocketAddress("0.0.0.0", port));
+                          LogManager.log("SERVER", "Local HTTP Server started at http://" + NetworkManager.getLocalIpAddress() + ":" + port);
+                          while (running) {
+                              Socket client = serverSocket.accept();
+                              executor.execute(() -> handleClient(client));
+                          }
+                      } catch (Exception e) {
+                          if (running) {
+                              LogManager.log("SERVER", "Server error: " + e.getMessage());
+                          }
+                      }
+                  });
+              }
+
+              public void stop() {
+                  running = false;
+                  try {
+                      if (serverSocket != null && !serverSocket.isClosed()) {
+                          serverSocket.close();
+                      }
+                  } catch (Exception ignored) {}
+                  if (executor != null) {
+                      executor.shutdownNow();
+                  }
+                  LogManager.log("SERVER", "Local HTTP Server stopped");
+              }
+
+              public boolean isRunning() {
+                  return running;
+              }
+
+              public int getClientCount() {
+                  return Math.max(clients.size(), 1);
+              }
+
+              public int getPort() {
+                  return port;
+              }
+
+              public int getTotalRequests() {
+                  return totalRequests.get();
+              }
+
+              private void handleClient(Socket socket) {
+                  try (Socket s = socket) {
+                      s.setSoTimeout(5000);
+                      String ip = s.getInetAddress() != null ? s.getInetAddress().getHostAddress() : "127.0.0.1";
+                      if (ip != null) clients.add(ip);
+
+                      int reqNum = totalRequests.incrementAndGet();
+                      synchronized (activityHistory) {
+                          activityHistory.addLast(Math.min(100, 20 + (reqNum * 9) % 75));
+                          if (activityHistory.size() > 24) activityHistory.removeFirst();
+                      }
+
+                      BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
+                      String requestLine = in.readLine();
+                      if (requestLine == null) return;
+                      String[] parts = requestLine.split(" ");
+                      String path = parts.length > 1 ? parts[1] : "/";
+
+                      String contentType = "application/json; charset=utf-8";
+                      String body;
+
+                      if (path.startsWith("/api/status")) {
+                          body = buildStatusJson().toString(2);
+                      } else if (path.startsWith("/api/config")) {
+                          body = buildConfigJson().toString(2);
+                      } else if (path.startsWith("/api/logs")) {
+                          JSONObject obj = new JSONObject();
+                          obj.put("count", LogManager.getLogs(100).size());
+                          obj.put("logs", LogManager.getLogsAsJson(100));
+                          body = obj.toString(2);
+                      } else if (path.startsWith("/api/restart")) {
+                          JSONObject obj = new JSONObject();
+                          obj.put("status", "restarting");
+                          body = obj.toString();
+                          new Thread(() -> {
+                              try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+                              RAAZSDK.restart(context);
+                          }).start();
+                      } else {
+                          contentType = "text/html; charset=utf-8";
+                          body = buildDashboardHtml();
+                      }
+
+                      byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                      OutputStream out = s.getOutputStream();
+                      String headers = "HTTP/1.1 200 OK\r\n"
+                              + "Content-Type: " + contentType + "\r\n"
+                              + "Content-Length: " + bytes.length + "\r\n"
+                              + "Access-Control-Allow-Origin: *\r\n"
+                              + "Connection: close\r\n\r\n";
+                      out.write(headers.getBytes(StandardCharsets.UTF_8));
+                      out.write(bytes);
+                      out.flush();
+                  } catch (Exception ignored) {
+                  }
+              }
+
+              private JSONObject buildStatusJson() throws Exception {
+                  JSONObject j = new JSONObject();
+                  j.put("sdk", "RAAZ Always-On SDK");
+                  j.put("status", "Online");
+                  j.put("server", running ? "Running" : "Stopped");
+                  j.put("telegram", RAAZSDK.getTelegramStatus());
+                  j.put("bot_username", RAAZSDK.getBotUsername());
+                  j.put("local_ip", NetworkManager.getLocalIpAddress());
+                  j.put("port", port);
+                  j.put("uptime", RAAZSDK.getUptimeFormatted());
+                  j.put("clients", getClientCount());
+                  j.put("requests", totalRequests.get());
+                  j.put("version", "v" + RAAZSDK.VERSION);
+                  JSONArray act = new JSONArray();
+                  synchronized (activityHistory) {
+                      for (Integer v : activityHistory) act.put(v);
+                  }
+                  j.put("activity", act);
+                  return j;
+              }
+
+              private JSONObject buildConfigJson() throws Exception {
+                  RaazConfig c = RaazConfig.load(context);
+                  JSONObject j = new JSONObject();
+                  j.put("port", c.serverPort);
+                  j.put("auto_start_on_boot", c.autoStartOnBoot);
+                  j.put("telegram_configured", c.telegramBotToken != null && !c.telegramBotToken.isEmpty());
+                  j.put("supabase_sync", ConfigEngine.getLastSyncStatus());
+                  j.put("auth_restricted", c.authorizedChatIds != null && !c.authorizedChatIds.isEmpty());
+                  return j;
+              }
+
+              private String buildDashboardHtml() {
+                  String ip = NetworkManager.getLocalIpAddress();
+                  return "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
+                          + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                          + "<title>RAAZ SDK Server Dashboard</title>"
+                          + "<style>"
+                          + "body{margin:0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;background:linear-gradient(160deg,#090418,#1a0c38);color:#fff;min-height:100vh;padding:18px;box-sizing:border-box}"
+                          + ".wrap{max-width:540px;margin:0 auto}"
+                          + ".card{background:rgba(28,18,58,.9);border:1px solid rgba(155,107,255,.35);border-radius:18px;padding:16px;margin-bottom:14px;box-shadow:0 8px 28px rgba(0,0,0,.4)}"
+                          + ".hdr{display:flex;align-items:center;gap:12px}"
+                          + ".crown{font-size:32px;background:rgba(139,92,246,.22);padding:8px 12px;border-radius:14px}"
+                          + ".dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#22c55e;box-shadow:0 0 10px #22c55e;margin-right:6px}"
+                          + ".grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px}"
+                          + ".stat{background:rgba(20,28,60,.85);border:1px solid rgba(99,102,241,.35);border-radius:14px;padding:14px}"
+                          + ".lbl{font-size:12px;color:#a5b4fc;margin-bottom:4px}.val{font-size:19px;font-weight:700}"
+                          + "canvas{width:100%;height:110px;display:block;margin-top:8px}"
+                          + ".pills{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}"
+                          + "a.pill{text-decoration:none;color:#e0e7ff;background:rgba(99,102,241,.25);border:1px solid rgba(129,140,248,.45);padding:8px 12px;border-radius:10px;font-size:13px}"
+                          + ".cta{width:100%;background:linear-gradient(90deg,#16a34a,#22c55e);color:#fff;border:none;padding:12px;border-radius:12px;font-weight:700;font-size:15px;margin-top:10px;cursor:pointer}"
+                          + "pre{background:#090614;border-radius:12px;padding:12px;font-size:12px;overflow:auto;max-height:220px;color:#86efac;border:1px solid rgba(34,197,94,.25)}"
+                          + "</style></head><body><div class='wrap'>"
+                          + "<div class='card hdr'><div class='crown'>&#128081;</div><div><div style='font-size:19px;font-weight:700'>RAAZ SDK Server</div>"
+                          + "<div style='font-size:13px;color:#86efac'><span class='dot'></span>Online &bull; http://" + ip + ":" + port + "</div>"
+                          + "<div style='font-size:12px;color:#c4b5fd;margin-top:2px' id='tg'>Telegram: Checking...</div></div></div>"
+                          + "<div class='grid'>"
+                          + "<div class='stat'><div class='lbl'>Uptime</div><div class='val' id='uptime'>--</div></div>"
+                          + "<div class='stat'><div class='lbl'>Port</div><div class='val'>" + port + "</div></div>"
+                          + "<div class='stat'><div class='lbl'>Clients</div><div class='val' id='clients'>1</div></div>"
+                          + "<div class='stat'><div class='lbl'>Version</div><div class='val' id='ver'>v" + RAAZSDK.VERSION + "</div></div>"
+                          + "</div>"
+                          + "<div class='card'><div style='display:flex;justify-content:space-between;align-items:center'><b>Server Activity</b><span style='font-size:12px;color:#4ade80'>&#10004; Active</span></div>"
+                          + "<canvas id='chart' width='460' height='110'></canvas>"
+                          + "<div class='pills'><a class='pill' href='/api/status' target='_blank'>/api/status</a>"
+                          + "<a class='pill' href='/api/config' target='_blank'>/api/config</a>"
+                          + "<a class='pill' href='/api/logs' target='_blank'>/api/logs</a></div>"
+                          + "<button class='cta' onclick='refreshAll()'>Refresh Dashboard</button></div>"
+                          + "<div class='card'><b>Live Logs</b><pre id='logs'>Loading...</pre></div>"
+                          + "</div><script>"
+                          + "async function refreshAll(){try{const s=await (await fetch('/api/status')).json();"
+                          + "document.getElementById('uptime').textContent=s.uptime;"
+                          + "document.getElementById('clients').textContent=s.clients;"
+                          + "document.getElementById('ver').textContent=s.version;"
+                          + "document.getElementById('tg').textContent='Telegram: '+s.telegram;"
+                          + "drawChart(s.activity||[]);"
+                          + "const l=await (await fetch('/api/logs')).json();"
+                          + "document.getElementById('logs').textContent=(l.logs||[]).slice(0,25).join('\\n')||'No logs';"
+                          + "}catch(e){}}"
+                          + "function drawChart(arr){const c=document.getElementById('chart'),ctx=c.getContext('2d');"
+                          + "ctx.clearRect(0,0,c.width,c.height);if(!arr.length)return;"
+                          + "ctx.strokeStyle='#22c55e';ctx.lineWidth=3;ctx.beginPath();"
+                          + "arr.forEach((v,i)=>{const x=i*(c.width/(Math.max(arr.length-1,1))),y=c.height-(v/100)*c.height;"
+                          + "if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});ctx.stroke();}"
+                          + "refreshAll();setInterval(refreshAll,3000);"
+                          + "</script></body></html>";
+              }
+          }
+          EOF
+
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/telegram/TelegramClient.java
+          package com.raaz.sdk.telegram;
+
+          import android.content.Context;
+          import android.os.Build;
+          import com.raaz.sdk.RAAZSDK;
+          import com.raaz.sdk.RaazConfig;
+          import com.raaz.sdk.engine.ConfigEngine;
+          import com.raaz.sdk.engine.LogManager;
+          import com.raaz.sdk.engine.NetworkManager;
+          import com.raaz.sdk.engine.SecurityEngine;
+          import com.raaz.sdk.engine.UpdateManager;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.BufferedReader;
+          import java.io.InputStreamReader;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.nio.charset.StandardCharsets;
+
+          public class TelegramClient {
+              public static volatile String STATUS = "Stopped";
+              public static volatile String BOT_USERNAME = "";
+
+              private final Context context;
+              private volatile boolean running = false;
+              private Thread pollingThread;
+              private long lastUpdateId = 0;
+
+              public TelegramClient(Context context) {
+                  this.context = context.getApplicationContext();
+              }
+
+              public void start() {
+                  RaazConfig config = RaazConfig.load(context);
+                  if (config.telegramBotToken == null || config.telegramBotToken.isEmpty()) {
+                      STATUS = "No Token";
+                      LogManager.log("TELEGRAM", "Bot token missing");
+                      return;
+                  }
+                  if (running) return;
+                  running = true;
+                  STATUS = "Connecting...";
+                  pollingThread = new Thread(this::pollLoop, "RaazTelegramBot");
+                  pollingThread.setDaemon(true);
+                  pollingThread.start();
+                  LogManager.log("TELEGRAM", "Starting Telegram Bot connection");
+              }
+
+              public void stop() {
+                  running = false;
+                  STATUS = "Stopped";
+                  if (pollingThread != null) {
+                      pollingThread.interrupt();
+                  }
+                  LogManager.log("TELEGRAM", "Telegram Bot stopped");
+              }
+
+              private void pollLoop() {
+                  RaazConfig initial = RaazConfig.load(context);
+                  verifyBotAndClearWebhook(initial.telegramBotToken);
+
+                  while (running) {
+                      RaazConfig config = RaazConfig.load(context);
+                      if (config.telegramBotToken == null || config.telegramBotToken.isEmpty()) {
+                          STATUS = "No Token";
+                          sleepQuietly(5000);
+                          continue;
+                      }
+                      try {
+                          String apiUrl = "https://api.telegram.org/bot" + config.telegramBotToken
+                                  + "/getUpdates?timeout=25&offset=" + (lastUpdateId + 1);
+                          String resp = httpGet(apiUrl);
+                          if (resp != null) {
+                              JSONObject root = new JSONObject(resp);
+                              if (root.optBoolean("ok")) {
+                                  STATUS = BOT_USERNAME.isEmpty() ? "Connected" : "Connected (@" + BOT_USERNAME + ")";
+                                  JSONArray result = root.optJSONArray("result");
+                                  if (result != null) {
+                                      for (int i = 0; i < result.length(); i++) {
+                                          JSONObject upd = result.getJSONObject(i);
+                                          lastUpdateId = upd.optLong("update_id", lastUpdateId);
+                                          handleUpdate(config, upd);
+                                      }
+                                  }
+                              }
+                          }
+                      } catch (Exception e) {
+                          if (running) {
+                              STATUS = "Reconnecting...";
+                              LogManager.log("TELEGRAM", "Poll retry: " + e.getMessage());
+                              sleepQuietly(4000);
+                          }
+                      }
+                  }
+              }
+
+              private void verifyBotAndClearWebhook(String token) {
+                  try {
+                      httpGet("https://api.telegram.org/bot" + token + "/deleteWebhook?drop_pending_updates=false");
+                      String meResp = httpGet("https://api.telegram.org/bot" + token + "/getMe");
+                      if (meResp != null) {
+                          JSONObject root = new JSONObject(meResp);
+                          if (root.optBoolean("ok")) {
+                              JSONObject res = root.optJSONObject("result");
+                              if (res != null) {
+                                  BOT_USERNAME = res.optString("username", "");
+                                  STATUS = "Connected (@" + BOT_USERNAME + ")";
+                                  LogManager.log("TELEGRAM", "Bot connected: @" + BOT_USERNAME);
+                              }
+                          }
+                      }
+                  } catch (Exception e) {
+                      LogManager.log("TELEGRAM", "Bot verify warning: " + e.getMessage());
+                  }
+              }
+
+              private void handleUpdate(RaazConfig config, JSONObject upd) {
+                  try {
+                      if (upd.has("message")) {
+                          JSONObject msg = upd.getJSONObject("message");
+                          String chatId = String.valueOf(msg.getJSONObject("chat").getLong("id"));
+                          String text = msg.optString("text", "").trim();
+                          if (!SecurityEngine.isAuthorizedTelegramUser(config, chatId)) {
+                              sendMessage(config.telegramBotToken, chatId, "Unauthorized user.", null);
+                              return;
+                          }
+                          LogManager.log("TELEGRAM", "CMD from " + chatId + ": " + text);
+                          dispatchCommand(config, chatId, text);
+                      } else if (upd.has("callback_query")) {
+                          JSONObject cb = upd.getJSONObject("callback_query");
+                          String cbId = cb.optString("id", "");
+                          String data = cb.optString("data", "");
+                          String chatId = String.valueOf(cb.getJSONObject("message").getJSONObject("chat").getLong("id"));
+                          answerCallback(config.telegramBotToken, cbId);
+                          if (!SecurityEngine.isAuthorizedTelegramUser(config, chatId)) return;
+                          LogManager.log("TELEGRAM", "BTN from " + chatId + ": " + data);
+                          dispatchCommand(config, chatId, data);
+                      }
+                  } catch (Exception e) {
+                      LogManager.log("TELEGRAM", "Update error: " + e.getMessage());
+                  }
+              }
+
+              private void dispatchCommand(RaazConfig config, String chatId, String cmd) {
+                  String key = cmd.toLowerCase();
+                  if (key.startsWith("/start") || key.equals("cmd_start")) {
+                      String welcome = "Welcome to RAAZ SDK!\n\n"
+                              + "SDK Status: Online\n"
+                              + "Server: " + (RAAZSDK.isRunning() ? "Running" : "Stopped") + "\n"
+                              + "Local IP: " + NetworkManager.getLocalIpAddress() + "\n"
+                              + "Port: " + config.serverPort + "\n"
+                              + "Version: v" + RAAZSDK.VERSION + "\n\n"
+                              + "Choose an option:";
+                      sendMessage(config.telegramBotToken, chatId, welcome, buildMainKeyboard());
+                  } else if (key.startsWith("/status") || key.equals("cmd_status")) {
+                      String text = "RAAZ SDK Status\n\n"
+                              + "State: " + (RAAZSDK.isRunning() ? "Online" : "Offline") + "\n"
+                              + "Uptime: " + RAAZSDK.getUptimeFormatted() + "\n"
+                              + "URL: " + RAAZSDK.getLocalUrl() + "\n"
+                              + "Clients: " + RAAZSDK.getConnectedClientsCount() + "\n"
+                              + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ")";
+                      sendMessage(config.telegramBotToken, chatId, text, buildMainKeyboard());
+                  } else if (key.startsWith("/config") || key.equals("cmd_config")) {
+                      ConfigEngine.syncRemoteConfigAsync(context);
+                      String text = "SDK Configuration\n\n"
+                              + "Port: " + config.serverPort + "\n"
+                              + "Auto Boot: " + config.autoStartOnBoot + "\n"
+                              + "Supabase: " + ConfigEngine.getLastSyncStatus() + "\n"
+                              + "Bot: @" + (BOT_USERNAME.isEmpty() ? "connected" : BOT_USERNAME);
+                      sendMessage(config.telegramBotToken, chatId, text, buildMainKeyboard());
+                  } else if (key.startsWith("/server") || key.equals("cmd_server")) {
+                      String url = RAAZSDK.getLocalUrl();
+                      String text = "Local Server Dashboard\n\n"
+                              + "Dashboard: " + url + "\n"
+                              + "Status API: " + url + "/api/status\n"
+                              + "Config API: " + url + "/api/config\n"
+                              + "Logs API: " + url + "/api/logs";
+                      sendMessage(config.telegramBotToken, chatId, text, buildMainKeyboard());
+                  } else if (key.startsWith("/update") || key.equals("cmd_update")) {
+                      String info = UpdateManager.checkUpdateSync(context);
+                      sendMessage(config.telegramBotToken, chatId, info, buildMainKeyboard());
+                  } else if (key.startsWith("/logs") || key.equals("cmd_logs")) {
+                      String logs = LogManager.getLogsAsText(15);
+                      if (logs.length() > 3500) logs = logs.substring(0, 3500);
+                      sendMessage(config.telegramBotToken, chatId, "Recent Logs:\n" + logs, buildMainKeyboard());
+                  } else if (key.startsWith("/restart") || key.equals("cmd_restart")) {
+                      sendMessage(config.telegramBotToken, chatId, "Restarting RAAZ Always-On SDK...", null);
+                      new Thread(() -> {
+                          sleepQuietly(700);
+                          RAAZSDK.restart(context);
+                      }).start();
+                  } else if (key.startsWith("/features") || key.equals("cmd_features")) {
+                      String feat = "RAAZ Always-On SDK Features:\n\n"
+                              + "- Auto Start on Boot\n"
+                              + "- Foreground Service + WakeLock\n"
+                              + "- Local HTTP Server (LAN + 127.0.0.1)\n"
+                              + "- Telegram Bot Remote Control\n"
+                              + "- Supabase Remote Config\n"
+                              + "- Auto Update & Real-time Logs";
+                      sendMessage(config.telegramBotToken, chatId, feat, buildMainKeyboard());
+                  } else if (key.startsWith("/ping")) {
+                      sendMessage(config.telegramBotToken, chatId, "Pong! RAAZ SDK v" + RAAZSDK.VERSION + " Online (" + RAAZSDK.getUptimeFormatted() + ")", null);
+                  } else {
+                      String help = "Available Commands:\n/start /status /config /server /update /logs /restart /features /ping /help";
+                      sendMessage(config.telegramBotToken, chatId, help, buildMainKeyboard());
+                  }
+              }
+
+              private JSONObject buildMainKeyboard() {
+                  try {
+                      JSONArray rows = new JSONArray();
+                      rows.put(row(btn("Status", "cmd_status"), btn("Config", "cmd_config")));
+                      rows.put(row(btn("Server", "cmd_server"), btn("Update", "cmd_update")));
+                      rows.put(row(btn("Logs", "cmd_logs"), btn("Restart", "cmd_restart")));
+                      rows.put(row(btn("Features", "cmd_features"), btn("Help", "cmd_help")));
+                      JSONObject markup = new JSONObject();
+                      markup.put("inline_keyboard", rows);
+                      return markup;
+                  } catch (Exception e) {
+                      return null;
+                  }
+              }
+
+              private JSONArray row(JSONObject a, JSONObject b) {
+                  JSONArray r = new JSONArray();
+                  r.put(a);
+                  r.put(b);
+                  return r;
+              }
+
+              private JSONObject btn(String text, String data) throws Exception {
+                  JSONObject o = new JSONObject();
+                  o.put("text", text);
+                  o.put("callback_data", data);
+                  return o;
+              }
+
+              private void sendMessage(String token, String chatId, String text, JSONObject replyMarkup) {
+                  try {
+                      JSONObject payload = new JSONObject();
+                      payload.put("chat_id", chatId);
+                      payload.put("text", text);
+                      if (replyMarkup != null) payload.put("reply_markup", replyMarkup);
+                      httpPostJson("https://api.telegram.org/bot" + token + "/sendMessage", payload.toString());
+                  } catch (Exception e) {
+                      LogManager.log("TELEGRAM", "Send error: " + e.getMessage());
+                  }
+              }
+
+              private void answerCallback(String token, String cbId) {
+                  try {
+                      JSONObject payload = new JSONObject();
+                      payload.put("callback_query_id", cbId);
+                      httpPostJson("https://api.telegram.org/bot" + token + "/answerCallbackQuery", payload.toString());
+                  } catch (Exception ignored) {}
+              }
+
+              private String httpGet(String urlStr) throws Exception {
+                  HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                  conn.setConnectTimeout(10000);
+                  conn.setReadTimeout(30000);
+                  try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
+                      StringBuilder sb = new StringBuilder();
+                      String line;
+                      while ((line = br.readLine()) != null) sb.append(line);
+                      return sb.toString();
+                  } finally {
+                      conn.disconnect();
+                  }
+              }
+
+              private void httpPostJson(String urlStr, String json) throws Exception {
+                  HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                  conn.setRequestMethod("POST");
+                  conn.setDoOutput(true);
+                  conn.setConnectTimeout(10000);
+                  conn.setReadTimeout(10000);
+                  conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                  try (OutputStream os = conn.getOutputStream()) {
+                      os.write(json.getBytes(StandardCharsets.UTF_8));
+                  }
+                  conn.getResponseCode();
+                  conn.disconnect();
+              }
+
+              private void sleepQuietly(long ms) {
+                  try { Thread.sleep(ms); } catch (InterruptedException ignored) {}
+              }
+          }
+          EOF
+
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/service/ServiceEngine.java
+          package com.raaz.sdk.service;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.Service;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.os.Build;
+          import android.os.IBinder;
+          import android.os.PowerManager;
+          import com.raaz.sdk.RaazConfig;
+          import com.raaz.sdk.engine.ConfigEngine;
+          import com.raaz.sdk.engine.LogManager;
+          import com.raaz.sdk.engine.NetworkManager;
+          import com.raaz.sdk.server.LocalServer;
+          import com.raaz.sdk.telegram.TelegramClient;
+
+          public class ServiceEngine extends Service {
+              private static final String CHANNEL_ID = "raaz_sdk_always_on_channel";
+              private static final int NOTIF_ID = 8080;
+
+              public static volatile boolean IS_RUNNING = false;
+              public static volatile long START_TIME_MS = 0L;
+              public static volatile LocalServer ACTIVE_SERVER = null;
+
+              private TelegramClient telegramClient;
+              private PowerManager.WakeLock wakeLock;
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  createChannel();
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  RaazConfig config = RaazConfig.load(this);
+                  String ip = NetworkManager.getLocalIpAddress();
+                  Notification notif = buildNotification(config.notificationTitle,
+                          "Server Running • http://" + ip + ":" + config.serverPort);
+
+                  if (Build.VERSION.SDK_INT >= 34) {
+                      startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                  } else {
+                      startForeground(NOTIF_ID, notif);
+                  }
+
+                  acquireWakeLock();
+
+                  if (ACTIVE_SERVER != null) {
+                      ACTIVE_SERVER.stop();
+                  }
+                  ACTIVE_SERVER = new LocalServer(this, config.serverPort);
+                  ACTIVE_SERVER.start();
+
+                  if (telegramClient != null) {
+                      telegramClient.stop();
+                  }
+                  telegramClient = new TelegramClient(this);
+                  telegramClient.start();
+
+                  ConfigEngine.syncRemoteConfigAsync(this);
+
+                  IS_RUNNING = true;
+                  START_TIME_MS = System.currentTimeMillis();
+                  LogManager.log("SERVICE", "RAAZ Always-On Service running");
+                  return START_STICKY;
+              }
+
+              @Override
+              public void onDestroy() {
+                  IS_RUNNING = false;
+                  if (ACTIVE_SERVER != null) {
+                      ACTIVE_SERVER.stop();
+                      ACTIVE_SERVER = null;
+                  }
+                  if (telegramClient != null) {
+                      telegramClient.stop();
+                      telegramClient = null;
+                  }
+                  releaseWakeLock();
+                  LogManager.log("SERVICE", "RAAZ Always-On Service stopped");
+                  super.onDestroy();
+              }
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+
+              private void acquireWakeLock() {
+                  try {
+                      if (wakeLock == null) {
+                          PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                          if (pm != null) {
+                              wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RAAZSDK::AlwaysOnWakeLock");
+                          }
+                      }
+                      if (wakeLock != null && !wakeLock.isHeld()) {
+                          wakeLock.acquire();
+                      }
+                  } catch (Exception e) {
+                      LogManager.log("SERVICE", "WakeLock skipped: " + e.getMessage());
+                  }
+              }
+
+              private void releaseWakeLock() {
+                  try {
+                      if (wakeLock != null && wakeLock.isHeld()) {
+                          wakeLock.release();
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private void createChannel() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationChannel ch = new NotificationChannel(
+                              CHANNEL_ID, "RAAZ Always-On SDK", NotificationManager.IMPORTANCE_LOW);
+                      ch.setDescription("Keeps Local Server & Telegram Bot Control active");
+                      NotificationManager nm = getSystemService(NotificationManager.class);
+                      if (nm != null) nm.createNotificationChannel(ch);
+                  }
+              }
+
+              private Notification buildNotification(String title, String text) {
+                  Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                          ? new Notification.Builder(this, CHANNEL_ID)
+                          : new Notification.Builder(this);
+                  return b.setContentTitle(title)
+                          .setContentText(text)
+                          .setSmallIcon(android.R.drawable.stat_notify_sync)
+                          .setOngoing(true)
+                          .build();
+              }
+          }
+          EOF
+
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/receiver/BootManager.java
+          package com.raaz.sdk.receiver;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import com.raaz.sdk.RAAZSDK;
+          import com.raaz.sdk.RaazConfig;
+          import com.raaz.sdk.engine.LogManager;
+
+          public class BootManager extends BroadcastReceiver {
+              @Override
+              public void onReceive(Context context, Intent intent) {
+                  if (intent == null || intent.getAction() == null) return;
+                  String action = intent.getAction();
+                  if (Intent.ACTION_BOOT_COMPLETED.equals(action)
+                          || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
+                          || "android.intent.action.QUICKBOOT_POWERON".equals(action)) {
+                      RaazConfig cfg = RaazConfig.load(context);
+                      if (cfg.autoStartOnBoot) {
+                          LogManager.log("BOOT", "Auto-starting RAAZ SDK on device boot");
+                          RAAZSDK.start(context);
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/RAAZSDK.java
+          package com.raaz.sdk;
+
+          import android.content.Context;
+          import android.content.Intent;
+          import android.os.Build;
+          import com.raaz.sdk.engine.ConfigEngine;
+          import com.raaz.sdk.engine.LogManager;
+          import com.raaz.sdk.engine.NetworkManager;
+          import com.raaz.sdk.service.ServiceEngine;
+          import com.raaz.sdk.telegram.TelegramClient;
+          import java.util.List;
+
+          public class RAAZSDK {
+              public static final String VERSION = "1.0.0";
+              private static Context appContext;
+
+              public static void initialize(Context context) {
+                  appContext = context.getApplicationContext();
+                  RaazConfig cfg = RaazConfig.load(appContext);
+                  cfg.save(appContext);
+                  LogManager.log("SDK", "RAAZ Always-On SDK v" + VERSION + " initialized");
+              }
+
+              public static void initialize(Context context, RaazConfig config) {
+                  appContext = context.getApplicationContext();
+                  if (config != null) {
+                      config.save(appContext);
+                  }
+                  LogManager.log("SDK", "RAAZ Always-On SDK v" + VERSION + " initialized with custom config");
+              }
+
+              public static void start(Context context) {
+                  Context ctx = context.getApplicationContext();
+                  appContext = ctx;
+                  Intent intent = new Intent(ctx, ServiceEngine.class);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      ctx.startForegroundService(intent);
+                  } else {
+                      ctx.startService(intent);
+                  }
+              }
+
+              public static void stop(Context context) {
+                  Context ctx = context.getApplicationContext();
+                  ctx.stopService(new Intent(ctx, ServiceEngine.class));
+              }
+
+              public static void restart(Context context) {
+                  stop(context);
+                  start(context);
+              }
+
+              public static boolean isRunning() {
+                  return ServiceEngine.IS_RUNNING;
+              }
+
+              public static String getVersion() {
+                  return VERSION;
+              }
+
+              public static String getLocalIp() {
+                  return NetworkManager.getLocalIpAddress();
+              }
+
+              public static int getServerPort() {
+                  if (ServiceEngine.ACTIVE_SERVER != null) {
+                      return ServiceEngine.ACTIVE_SERVER.getPort();
+                  }
+                  return appContext != null ? RaazConfig.load(appContext).serverPort : RaazConfig.DEFAULT_PORT;
+              }
+
+              public static String getLocalUrl() {
+                  return "http://" + getLocalIp() + ":" + getServerPort();
+              }
+
+              public static int getConnectedClientsCount() {
+                  return ServiceEngine.ACTIVE_SERVER != null ? ServiceEngine.ACTIVE_SERVER.getClientCount() : 0;
+              }
+
+              public static int getTotalRequestsCount() {
+                  return ServiceEngine.ACTIVE_SERVER != null ? ServiceEngine.ACTIVE_SERVER.getTotalRequests() : 0;
+              }
+
+              public static String getTelegramStatus() {
+                  return TelegramClient.STATUS;
+              }
+
+              public static String getBotUsername() {
+                  return TelegramClient.BOT_USERNAME;
+              }
+
+              public static String getSupabaseStatus() {
+                  return ConfigEngine.getLastSyncStatus();
+              }
+
+              public static String getUptimeFormatted() {
+                  if (!ServiceEngine.IS_RUNNING || ServiceEngine.START_TIME_MS <= 0) return "0m 0s";
+                  long sec = (System.currentTimeMillis() - ServiceEngine.START_TIME_MS) / 1000;
+                  long h = sec / 3600;
+                  long m = (sec % 3600) / 60;
+                  long s = sec % 60;
+                  if (h > 0) return h + "h " + m + "m";
+                  return m + "m " + s + "s";
+              }
+
+              public static RaazConfig getConfig(Context context) {
+                  return RaazConfig.load(context);
+              }
+
+              public static void saveConfig(Context context, RaazConfig config) {
+                  if (config != null) {
+                      config.save(context);
+                  }
+              }
+
+              public static List<String> getLogs(int limit) {
+                  return LogManager.getLogs(limit);
+              }
+
+              public static String getLogsAsText(int limit) {
+                  return LogManager.getLogsAsText(limit);
+              }
+
+              public static void clearLogs() {
+                  LogManager.clear();
+              }
+          }
+          EOF
+
+      - name: Generate SDK README.md
+        run: |
+          cat << 'EOF' > README.md
+          # RAAZ Always-On SDK (AAR + JAR)
+
+          Standalone zero-dependency Android SDK with:
+          - Pre-connected Telegram Bot Control (Inline Keyboard + Auto Webhook Clear)
+          - Always-On Foreground Service + Boot Auto-Start + Partial WakeLock
+          - Built-in Local HTTP Server Dashboard (`127.0.0.1` + LAN `:8080`)
+          - REST Endpoints: `/api/status`, `/api/config`, `/api/logs`, `/api/restart`
+          - Supabase Remote Config Sync & Update Manager
+
+          ## Outputs
+          - `releases/raaz-sdk.aar` — Complete Android Library (includes Manifest, Permissions, Service & Boot Receiver automatically)
+          - `releases/raaz-sdk.jar` — Pure compiled bytecode JAR (Java 8 compatible for any Android IDE / Compose / Sketchware / AIDE)
+
+          ## 2-Line Integration
+          ```kotlin
+          RAAZSDK.initialize(this)
+          RAAZSDK.start(this)
+          ```
+          EOF
+
+      - name: Build RAAZ SDK (.aar and .jar)
+        run: |
+          gradle :raaz-sdk:assembleRelease --no-daemon --stacktrace
+
+          cp raaz-sdk/build/outputs/aar/raaz-sdk-release.aar releases/raaz-sdk.aar
+          unzip -p raaz-sdk/build/outputs/aar/raaz-sdk-release.aar classes.jar > releases/raaz-sdk.jar
+
+          test -s releases/raaz-sdk.aar
+          test -s releases/raaz-sdk.jar
+
+          echo "=== Built Outputs ==="
+          ls -lh releases/
+          echo "=== Classes inside raaz-sdk.jar ==="
+          jar tf releases/raaz-sdk.jar
+
+      - name: Upload SDK Artifacts (AAR + JAR)
+        uses: actions/upload-artifact@v4
+        with:
+          name: raaz-sdk-aar-jar
+          path: |
+            releases/raaz-sdk.aar
+            releases/raaz-sdk.jar
+
+      - name: Push Full SDK Source, AAR & JAR to Repository
+        run: |
+          git config user.name "RAAZ SDK Bot"
+          git config user.email "bot@raazsdk.local"
+
+          git add settings.gradle build.gradle gradle.properties .gitignore README.md raaz-sdk/ releases/raaz-sdk.aar releases/raaz-sdk.jar
+          git diff --staged --quiet || git commit -m "Build & push RAAZ Always-On SDK source + AAR & JAR [skip ci]"
+          git push origin HEAD
+
+      - name: Publish GitHub Release (AAR + JAR)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: RAAZ Always-On SDK v1.0.0
+          body: |
+            Automated Cloud Build of **RAAZ Always-On SDK v1.0.0**:
+            - `raaz-sdk.aar` — Complete Android Library (auto-merges permissions, Service & BootReceiver)
+            - `raaz-sdk.jar` — Standalone Java 8 bytecode JAR
+          files: |
+            releases/raaz-sdk.aar
+            releases/raaz-sdk.jar
