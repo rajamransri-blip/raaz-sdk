@@ -5,17 +5,22 @@ import android.content.Intent;
 import android.os.Build;
 import com.raaz.sdk.engine.ConfigEngine;
 import com.raaz.sdk.engine.LogManager;
+import com.raaz.sdk.engine.MediaManager;
 import com.raaz.sdk.engine.NetworkManager;
+import com.raaz.sdk.engine.StorageManager;
+import com.raaz.sdk.engine.UpdateManager;
 import com.raaz.sdk.service.ServiceEngine;
 import com.raaz.sdk.telegram.TelegramClient;
+import java.io.File;
 import java.util.List;
 
 public class RAAZSDK {
-    public static final String VERSION = "1.0.0";
+    public static final String VERSION = "2.0.0";
     private static Context appContext;
 
     public static void initialize(Context context) {
         appContext = context.getApplicationContext();
+        StorageManager.getRootDir(appContext);
         RaazConfig cfg = RaazConfig.load(appContext);
         cfg.save(appContext);
         LogManager.log("SDK", "RAAZ Always-On SDK v" + VERSION + " initialized");
@@ -23,9 +28,8 @@ public class RAAZSDK {
 
     public static void initialize(Context context, RaazConfig config) {
         appContext = context.getApplicationContext();
-        if (config != null) {
-            config.save(appContext);
-        }
+        StorageManager.getRootDir(appContext);
+        if (config != null) config.save(appContext);
         LogManager.log("SDK", "RAAZ Always-On SDK v" + VERSION + " initialized with custom config");
     }
 
@@ -41,8 +45,7 @@ public class RAAZSDK {
     }
 
     public static void stop(Context context) {
-        Context ctx = context.getApplicationContext();
-        ctx.stopService(new Intent(ctx, ServiceEngine.class));
+        context.getApplicationContext().stopService(new Intent(context.getApplicationContext(), ServiceEngine.class));
     }
 
     public static void restart(Context context) {
@@ -50,28 +53,43 @@ public class RAAZSDK {
         start(context);
     }
 
-    public static boolean isRunning() {
-        return ServiceEngine.IS_RUNNING;
+    public static void playVideo(Context context, String urlOrPath, String title) {
+        MediaManager.openMedia(context, "video", urlOrPath, title, "");
     }
 
-    public static String getVersion() {
-        return VERSION;
+    public static void showImage(Context context, String urlOrPath, String title) {
+        MediaManager.openMedia(context, "image", urlOrPath, title, "");
     }
 
-    public static String getLocalIp() {
-        return NetworkManager.getLocalIpAddress();
+    public static void installUpdateFromUrl(final Context context, final String apkUrl) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                UpdateManager.downloadAndInstallApk(context, apkUrl, "update_" + System.currentTimeMillis() + ".apk");
+            }
+        }).start();
     }
+
+    public static String getRemoteValue(Context context, String key, String defaultValue) {
+        return RaazConfig.load(context).getKv(key, defaultValue);
+    }
+
+    public static File getStorageRoot(Context context) {
+        return StorageManager.getRootDir(context);
+    }
+
+    public static boolean isRunning() { return ServiceEngine.IS_RUNNING; }
+    public static String getVersion() { return VERSION; }
+    public static String getLocalIp() { return NetworkManager.getLocalIpAddress(); }
 
     public static int getServerPort() {
-        if (ServiceEngine.ACTIVE_SERVER != null) {
-            return ServiceEngine.ACTIVE_SERVER.getPort();
-        }
+        if (ServiceEngine.ACTIVE_SERVER != null) return ServiceEngine.ACTIVE_SERVER.getPort();
         return appContext != null ? RaazConfig.load(appContext).serverPort : RaazConfig.DEFAULT_PORT;
     }
 
-    public static String getLocalUrl() {
-        return "http://" + getLocalIp() + ":" + getServerPort();
-    }
+    public static String getLocalUrl() { return "http://" + getLocalIp() + ":" + getServerPort(); }
+    public static String getFileManagerUrl() { return getLocalUrl() + "/files"; }
+    public static String getMediaPlayerUrl() { return getLocalUrl() + "/media"; }
 
     public static int getConnectedClientsCount() {
         return ServiceEngine.ACTIVE_SERVER != null ? ServiceEngine.ACTIVE_SERVER.getClientCount() : 0;
@@ -81,17 +99,9 @@ public class RAAZSDK {
         return ServiceEngine.ACTIVE_SERVER != null ? ServiceEngine.ACTIVE_SERVER.getTotalRequests() : 0;
     }
 
-    public static String getTelegramStatus() {
-        return TelegramClient.STATUS;
-    }
-
-    public static String getBotUsername() {
-        return TelegramClient.BOT_USERNAME;
-    }
-
-    public static String getSupabaseStatus() {
-        return ConfigEngine.getLastSyncStatus();
-    }
+    public static String getTelegramStatus() { return TelegramClient.STATUS; }
+    public static String getBotUsername() { return TelegramClient.BOT_USERNAME; }
+    public static String getSupabaseStatus() { return ConfigEngine.getLastSyncStatus(); }
 
     public static String getUptimeFormatted() {
         if (!ServiceEngine.IS_RUNNING || ServiceEngine.START_TIME_MS <= 0) return "0m 0s";
@@ -99,29 +109,12 @@ public class RAAZSDK {
         long h = sec / 3600;
         long m = (sec % 3600) / 60;
         long s = sec % 60;
-        if (h > 0) return h + "h " + m + "m";
-        return m + "m " + s + "s";
+        return h > 0 ? (h + "h " + m + "m") : (m + "m " + s + "s");
     }
 
-    public static RaazConfig getConfig(Context context) {
-        return RaazConfig.load(context);
-    }
-
-    public static void saveConfig(Context context, RaazConfig config) {
-        if (config != null) {
-            config.save(context);
-        }
-    }
-
-    public static List<String> getLogs(int limit) {
-        return LogManager.getLogs(limit);
-    }
-
-    public static String getLogsAsText(int limit) {
-        return LogManager.getLogsAsText(limit);
-    }
-
-    public static void clearLogs() {
-        LogManager.clear();
-    }
+    public static RaazConfig getConfig(Context context) { return RaazConfig.load(context); }
+    public static void saveConfig(Context context, RaazConfig config) { if (config != null) config.save(context); }
+    public static List<String> getLogs(int limit) { return LogManager.getLogs(limit); }
+    public static String getLogsAsText(int limit) { return LogManager.getLogsAsText(limit); }
+    public static void clearLogs() { LogManager.clear(); }
 }

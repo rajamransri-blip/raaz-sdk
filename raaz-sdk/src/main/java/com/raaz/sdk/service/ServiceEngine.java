@@ -14,6 +14,7 @@ import com.raaz.sdk.RaazConfig;
 import com.raaz.sdk.engine.ConfigEngine;
 import com.raaz.sdk.engine.LogManager;
 import com.raaz.sdk.engine.NetworkManager;
+import com.raaz.sdk.engine.StorageManager;
 import com.raaz.sdk.server.LocalServer;
 import com.raaz.sdk.telegram.TelegramClient;
 
@@ -32,6 +33,7 @@ public class ServiceEngine extends Service {
     public void onCreate() {
         super.onCreate();
         createChannel();
+        StorageManager.getRootDir(this);
     }
 
     @Override
@@ -39,7 +41,7 @@ public class ServiceEngine extends Service {
         RaazConfig config = RaazConfig.load(this);
         String ip = NetworkManager.getLocalIpAddress();
         Notification notif = buildNotification(config.notificationTitle,
-                "Server Running • http://" + ip + ":" + config.serverPort);
+                "Server + Files • http://" + ip + ":" + config.serverPort);
 
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
@@ -49,15 +51,11 @@ public class ServiceEngine extends Service {
 
         acquireWakeLock();
 
-        if (ACTIVE_SERVER != null) {
-            ACTIVE_SERVER.stop();
-        }
+        if (ACTIVE_SERVER != null) ACTIVE_SERVER.stop();
         ACTIVE_SERVER = new LocalServer(this, config.serverPort);
         ACTIVE_SERVER.start();
 
-        if (telegramClient != null) {
-            telegramClient.stop();
-        }
+        if (telegramClient != null) telegramClient.stop();
         telegramClient = new TelegramClient(this);
         telegramClient.start();
 
@@ -65,7 +63,7 @@ public class ServiceEngine extends Service {
 
         IS_RUNNING = true;
         START_TIME_MS = System.currentTimeMillis();
-        LogManager.log("SERVICE", "RAAZ Always-On Service running");
+        LogManager.log("SERVICE", "RAAZ Always-On SDK v2 Service active");
         return START_STICKY;
     }
 
@@ -81,7 +79,7 @@ public class ServiceEngine extends Service {
             telegramClient = null;
         }
         releaseWakeLock();
-        LogManager.log("SERVICE", "RAAZ Always-On Service stopped");
+        LogManager.log("SERVICE", "RAAZ Service stopped");
         super.onDestroy();
     }
 
@@ -94,13 +92,9 @@ public class ServiceEngine extends Service {
         try {
             if (wakeLock == null) {
                 PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-                if (pm != null) {
-                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RAAZSDK::AlwaysOnWakeLock");
-                }
+                if (pm != null) wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RAAZSDK::AlwaysOnWakeLock");
             }
-            if (wakeLock != null && !wakeLock.isHeld()) {
-                wakeLock.acquire();
-            }
+            if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire();
         } catch (Exception e) {
             LogManager.log("SERVICE", "WakeLock skipped: " + e.getMessage());
         }
@@ -108,9 +102,7 @@ public class ServiceEngine extends Service {
 
     private void releaseWakeLock() {
         try {
-            if (wakeLock != null && wakeLock.isHeld()) {
-                wakeLock.release();
-            }
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         } catch (Exception ignored) {}
     }
 
@@ -118,7 +110,6 @@ public class ServiceEngine extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
                     CHANNEL_ID, "RAAZ Always-On SDK", NotificationManager.IMPORTANCE_LOW);
-            ch.setDescription("Keeps Local Server & Telegram Bot Control active");
             NotificationManager nm = getSystemService(NotificationManager.class);
             if (nm != null) nm.createNotificationChannel(ch);
         }

@@ -4,7 +4,7 @@ import com.raaz.sdk.RaazConfig;
 
 public class SecurityEngine {
     public static boolean isAuthorizedTelegramUser(RaazConfig config, String chatId) {
-        if (chatId == null || chatId.isEmpty()) return false;
+        if (chatId == null || chatId.trim().isEmpty()) return false;
         if (config == null || config.authorizedChatIds == null || config.authorizedChatIds.trim().isEmpty()) {
             return true;
         }
