@@ -3,6 +3,7 @@ package com.raaz.app.data
 import android.content.Context
 import com.raaz.sdk.RAAZSDK
 import com.raaz.sdk.RaazConfig
+import com.raaz.sdk.compiler.ToolchainManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,14 +29,15 @@ data class SdkUiState(
     val uptime: String = "0m 0s",
     val clients: Int = 0,
     val requests: Int = 0,
-    val version: String = "v1.0.0",
+    val version: String = "v3.0.0",
     val telegramStatus: String = "Stopped",
     val botUsername: String = "",
     val supabaseStatus: String = "Local Config Active",
+    val compilerReady: Boolean = false,
+    val compilerDownloading: Boolean = false,
     val logs: List<String> = emptyList(),
     val activityPoints: List<Int> = listOf(18, 26, 22, 35, 30, 46, 40, 58, 52, 68, 60, 74, 66, 78, 70, 82),
-    val isPollingActive: Boolean = true,
-    val serverReachable: Boolean = false
+    val isPollingActive: Boolean = true
 )
 
 class SdkPoller(private val appContext: Context) {
@@ -45,11 +47,8 @@ class SdkPoller(private val appContext: Context) {
     private val _uiState = MutableStateFlow(SdkUiState())
     val uiState: StateFlow<SdkUiState> = _uiState.asStateFlow()
 
-    @Volatile
-    private var userPausedPolling = false
-
-    @Volatile
-    private var isAppInForeground = true
+    @Volatile private var userPausedPolling = false
+    @Volatile private var isAppInForeground = true
 
     fun onAppForeground() {
         isAppInForeground = true
@@ -65,39 +64,26 @@ class SdkPoller(private val appContext: Context) {
     fun toggleUserPolling() {
         userPausedPolling = !userPausedPolling
         _uiState.value = _uiState.value.copy(isPollingActive = !userPausedPolling)
-        if (!userPausedPolling) {
-            pollOnceAsync()
-        }
+        if (!userPausedPolling) pollOnceAsync()
     }
 
     fun pollOnceAsync() {
-        scope.launch {
-            collectSnapshot()
-        }
+        scope.launch { collectSnapshot() }
     }
 
     fun startSdk() {
         RAAZSDK.start(appContext)
-        scope.launch {
-            delay(350)
-            collectSnapshot()
-        }
+        scope.launch { delay(350); collectSnapshot() }
     }
 
     fun stopSdk() {
         RAAZSDK.stop(appContext)
-        scope.launch {
-            delay(350)
-            collectSnapshot()
-        }
+        scope.launch { delay(350); collectSnapshot() }
     }
 
     fun restartSdk() {
         RAAZSDK.restart(appContext)
-        scope.launch {
-            delay(600)
-            collectSnapshot()
-        }
+        scope.launch { delay(600); collectSnapshot() }
     }
 
     fun loadConfig(): RaazConfig = RAAZSDK.getConfig(appContext)
@@ -124,10 +110,10 @@ class SdkPoller(private val appContext: Context) {
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = BufferedReader(InputStreamReader(stream)).use { it.readText() }
-            text.ifBlank { """{"http_code": $code, "message": "Empty response"}""" }
+            BufferedReader(InputStreamReader(stream)).use { it.readText() }
+                .ifBlank { """{"http_code": $code}""" }
         } catch (e: Exception) {
-            """{"error": "${e.message ?: "Server not running"}", "endpoint": "$endpointPath"}"""
+            """{"error": "${e.message ?: "Server not running"}"}"""
         } finally {
             conn?.disconnect()
         }
@@ -137,9 +123,7 @@ class SdkPoller(private val appContext: Context) {
         if (pollJob?.isActive == true) return
         pollJob = scope.launch {
             while (isActive && isAppInForeground) {
-                if (!userPausedPolling) {
-                    collectSnapshot()
-                }
+                if (!userPausedPolling) collectSnapshot()
                 delay(1500L)
             }
         }
@@ -157,19 +141,18 @@ class SdkPoller(private val appContext: Context) {
         val tgStatus = RAAZSDK.getTelegramStatus()
         val botUser = RAAZSDK.getBotUsername()
         val supa = RAAZSDK.getSupabaseStatus()
-        val logs = RAAZSDK.getLogs(150)
+        val compReady = RAAZSDK.isCompilerReady(appContext)
+        val compDl = ToolchainManager.IS_DOWNLOADING
+        val logs = RAAZSDK.getLogs(180)
 
         var activity = _uiState.value.activityPoints
-        var reachable = false
-
         if (running) {
             val serverPoints = fetchLocalActivityPoints(port)
             if (serverPoints != null && serverPoints.size >= 4) {
                 activity = serverPoints
-                reachable = true
             } else {
                 val nextVal = (25 + ((reqs * 13 + System.currentTimeMillis() / 1500) % 68).toInt()).coerceIn(15, 95)
-                activity = (activity.drop(1) + nextVal)
+                activity = activity.drop(1) + nextVal
             }
         }
 
@@ -185,10 +168,11 @@ class SdkPoller(private val appContext: Context) {
             telegramStatus = tgStatus,
             botUsername = botUser,
             supabaseStatus = supa,
+            compilerReady = compReady,
+            compilerDownloading = compDl,
             logs = logs,
             activityPoints = activity,
-            isPollingActive = !userPausedPolling,
-            serverReachable = reachable
+            isPollingActive = !userPausedPolling
         )
     }
 
@@ -201,16 +185,9 @@ class SdkPoller(private val appContext: Context) {
             }
             if (conn.responseCode in 200..299) {
                 val raw = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                val json = JSONObject(raw)
-                val arr = json.optJSONArray("activity") ?: return null
-                val list = ArrayList<Int>(arr.length())
-                for (i in 0 until arr.length()) {
-                    list.add(arr.optInt(i, 30).coerceIn(5, 100))
-                }
-                list
-            } else {
-                null
-            }
+                val arr = JSONObject(raw).optJSONArray("activity") ?: return null
+                List(arr.length()) { idx -> arr.optInt(idx, 30).coerceIn(5, 100) }
+            } else null
         } catch (_: Exception) {
             null
         } finally {
@@ -218,7 +195,5 @@ class SdkPoller(private val appContext: Context) {
         }
     }
 
-    fun release() {
-        pollJob?.cancel()
-    }
+    fun release() { pollJob?.cancel() }
 }

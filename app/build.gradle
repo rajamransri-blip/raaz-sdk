@@ -12,15 +12,15 @@ android {
         applicationId "com.raaz.app"
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName "1.0.0"
+        versionCode 3
+        versionName "3.0.0"
     }
 
     signingConfigs {
         release {
-            storeFile file("../raaz-app-release.jks")
+            storeFile file("../raaz-studio-release.jks")
             storePassword "raazsdk123"
-            keyAlias "raazapp"
+            keyAlias "raazstudio"
             keyPassword "raazsdk123"
         }
     }
@@ -46,6 +46,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Required so libaapt2.so extracts to nativeLibraryDir on Android 10-15
+            useLegacyPackaging = true
+        }
         resources {
             excludes += '/META-INF/{AL2.0,LGPL2.1}'
         }
@@ -53,7 +57,6 @@ android {
 }
 
 dependencies {
-    // Compiled directly from raaz-sdk.aar
     implementation files('libs/raaz-sdk.aar')
 
     implementation platform('androidx.compose:compose-bom:2024.09.03')

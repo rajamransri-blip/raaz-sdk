@@ -58,7 +58,7 @@ fun LogsScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var selectedFilter by remember { mutableStateOf("ALL") }
-    val filters = listOf("ALL", "SERVER", "TELEGRAM", "SERVICE", "CONFIG", "BOOT", "SDK")
+    val filters = listOf("ALL", "COMPILER", "TELEGRAM", "SERVER", "FILES", "MEDIA", "SERVICE")
 
     val filteredLogs = remember(state.logs, selectedFilter) {
         if (selectedFilter == "ALL") state.logs
@@ -70,16 +70,9 @@ fun LogsScreen(
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        // Top Live Control Bar
-        NeonCard(
-            modifier = Modifier.fillMaxWidth(),
-            cornerRadius = 16.dp,
-            borderColor = RaazColors.GreenNeon.copy(alpha = 0.5f)
-        ) {
+        NeonCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp, borderColor = RaazColors.GreenNeon.copy(alpha = 0.5f)) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -90,46 +83,28 @@ fun LogsScreen(
                 )
                 Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (state.isPollingActive) "LIVE LOG MONITOR" else "POLLING PAUSED",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = "${filteredLogs.size} entries • auto-refresh 1.5s",
-                        color = RaazColors.TextSecondary,
-                        fontSize = 11.sp
-                    )
+                    Text(if (state.isPollingActive) "LIVE SDK LOGS" else "POLLING PAUSED", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("${filteredLogs.size} events • auto-refresh 1.5s", color = RaazColors.TextSecondary, fontSize = 11.sp)
                 }
-
                 IconButton(onClick = onTogglePolling) {
-                    Icon(
-                        imageVector = if (state.isPollingActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = "Pause/Resume",
-                        tint = RaazColors.CyanNeon
-                    )
+                    Icon(if (state.isPollingActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Toggle", tint = RaazColors.CyanNeon)
                 }
                 IconButton(onClick = {
-                    val text = filteredLogs.joinToString("\n")
-                    clipboard.setText(AnnotatedString(text))
+                    clipboard.setText(AnnotatedString(filteredLogs.joinToString("\n")))
                     Toast.makeText(context, "Logs copied", Toast.LENGTH_SHORT).show()
                 }) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = RaazColors.TextSecondary)
+                    Icon(Icons.Rounded.ContentCopy, "Copy", tint = RaazColors.TextSecondary)
                 }
                 IconButton(onClick = onClearLogs) {
-                    Icon(Icons.Rounded.Delete, contentDescription = "Clear", tint = RaazColors.RedNeon)
+                    Icon(Icons.Rounded.Delete, "Clear", tint = RaazColors.RedNeon)
                 }
             }
         }
 
         Spacer(Modifier.height(10.dp))
 
-        // Filter Chips
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             filters.forEach { tag ->
@@ -138,27 +113,17 @@ fun LogsScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(if (active) RaazColors.PurpleNeon else RaazColors.CardDark)
-                        .border(
-                            1.dp,
-                            if (active) Color(0xFFE9D5FF) else RaazColors.IndigoBorder.copy(alpha = 0.5f),
-                            RoundedCornerShape(50)
-                        )
+                        .border(1.dp, if (active) Color(0xFFE9D5FF) else RaazColors.IndigoBorder.copy(alpha = 0.5f), RoundedCornerShape(50))
                         .clickable { selectedFilter = tag }
                         .padding(horizontal = 13.dp, vertical = 7.dp)
                 ) {
-                    Text(
-                        text = tag,
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text(tag, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
 
         Spacer(Modifier.height(10.dp))
 
-        // Dark Terminal Output Box
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -168,33 +133,18 @@ fun LogsScreen(
                 .padding(12.dp)
         ) {
             if (filteredLogs.isEmpty()) {
-                Text(
-                    text = "Waiting for live SDK events...",
-                    color = RaazColors.TextMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    modifier = Modifier.align(Alignment.Center)
-                )
+                Text("Waiting for live SDK events...", color = RaazColors.TextMuted, fontFamily = FontFamily.Monospace, fontSize = 12.sp, modifier = Modifier.align(Alignment.Center))
             } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
                     items(filteredLogs) { line ->
-                        val lineColor = when {
+                        val c = when {
+                            line.contains("[COMPILER]") -> RaazColors.AmberNeon
                             line.contains("[TELEGRAM]") -> RaazColors.CyanNeon
                             line.contains("[SERVER]") -> RaazColors.GreenSoft
-                            line.contains("[SECURITY]") -> RaazColors.AmberNeon
-                            line.contains("[BOOT]") -> Color(0xFFF472B6)
+                            line.contains("[MEDIA]") -> Color(0xFFF472B6)
                             else -> Color(0xFFE2E8F0)
                         }
-                        Text(
-                            text = line,
-                            color = lineColor,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp
-                        )
+                        Text(line, color = c, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, lineHeight = 16.sp)
                     }
                 }
             }

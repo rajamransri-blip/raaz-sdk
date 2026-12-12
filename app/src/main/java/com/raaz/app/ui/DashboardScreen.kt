@@ -81,7 +81,7 @@ fun DashboardScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    var showWebView by remember { mutableStateOf(false) }
+    var webViewUrl by remember { mutableStateOf<String?>(null) }
     var endpointTitle by remember { mutableStateOf<String?>(null) }
     var endpointBody by remember { mutableStateOf("") }
 
@@ -91,7 +91,7 @@ fun DashboardScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 14.dp)
     ) {
-        // Browser URL Bar (Matches Image Panel 3 Top Bar)
+        // Browser URL Bar
         NeonCard(
             modifier = Modifier.fillMaxWidth(),
             cornerRadius = 14.dp,
@@ -103,32 +103,47 @@ fun DashboardScreen(
                     .fillMaxWidth()
                     .clickable {
                         clipboard.setText(AnnotatedString(state.localUrl))
-                        Toast.makeText(context, "URL copied!", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Copied ${state.localUrl}", Toast.LENGTH_SHORT).show()
                     }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Public,
-                    contentDescription = null,
-                    tint = RaazColors.CyanNeon,
-                    modifier = Modifier.size(18.dp)
-                )
+                Icon(Icons.Rounded.Public, null, tint = RaazColors.CyanNeon, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = state.localUrl,
-                    color = RaazColors.TextPrimary,
+                    color = Color.White,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
                 )
-                Icon(
-                    imageVector = Icons.Rounded.ContentCopy,
-                    contentDescription = "Copy",
-                    tint = RaazColors.TextSecondary,
-                    modifier = Modifier.size(16.dp)
-                )
+                Icon(Icons.Rounded.ContentCopy, "Copy", tint = RaazColors.TextSecondary, modifier = Modifier.size(16.dp))
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // Quick LAN Portal Buttons (Dashboard, File Manager, Media, Web Compiler)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                "Dashboard" to "",
+                "LAN Files" to "/files",
+                "Media" to "/media",
+                "Web Build" to "/compiler"
+            ).forEach { (label, suffix) ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(RaazColors.VioletGlow.copy(alpha = 0.35f))
+                        .border(1.dp, RaazColors.PurpleNeon.copy(alpha = 0.55f), RoundedCornerShape(11.dp))
+                        .clickable { webViewUrl = state.localUrl + suffix }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
 
@@ -137,37 +152,24 @@ fun DashboardScreen(
         // RAAZ SDK Server Header Card
         NeonCard(
             modifier = Modifier.fillMaxWidth(),
-            cornerRadius = 18.dp,
             borderColor = RaazColors.PurpleNeon.copy(alpha = 0.65f),
             fillColors = listOf(Color(0xFF2B175E), Color(0xFF1B1040))
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(46.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(RaazColors.PurpleNeon.copy(alpha = 0.2f)),
                     contentAlignment = Alignment.Center
-                ) {
-                    RaazCrownIcon(modifier = Modifier.size(38.dp))
-                }
+                ) { RaazCrownIcon(modifier = Modifier.size(36.dp)) }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "RAAZ SDK Server",
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    Text("RAAZ SDK Server", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(9.dp)
+                                .size(8.dp)
                                 .clip(CircleShape)
                                 .background(if (state.isRunning) RaazColors.GreenNeon else RaazColors.RedNeon)
                         )
@@ -183,127 +185,52 @@ fun DashboardScreen(
             }
         }
 
-        Spacer(Modifier.height(14.dp))
-
-        // 2x2 Metrics Grid (Exact match: Uptime, Port, Clients, Version)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            MetricTile(
-                modifier = Modifier.weight(1f),
-                icon = Icons.Rounded.Schedule,
-                accent = RaazColors.CyanNeon,
-                label = "Uptime",
-                value = state.uptime
-            )
-            MetricTile(
-                modifier = Modifier.weight(1f),
-                icon = Icons.Rounded.Dns,
-                accent = Color(0xFF60A5FA),
-                label = "Port",
-                value = state.port.toString()
-            )
-        }
-
         Spacer(Modifier.height(12.dp))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            MetricTile(
-                modifier = Modifier.weight(1f),
-                icon = Icons.Rounded.Group,
-                accent = Color(0xFF818CF8),
-                label = "Clients",
-                value = state.clients.toString()
-            )
-            MetricTile(
-                modifier = Modifier.weight(1f),
-                icon = Icons.Rounded.Verified,
-                accent = RaazColors.PurpleNeon,
-                label = "Version",
-                value = state.version
-            )
+        // 2x2 Metrics Grid
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricTile(Modifier.weight(1f), Icons.Rounded.Schedule, RaazColors.CyanNeon, "Uptime", state.uptime)
+            MetricTile(Modifier.weight(1f), Icons.Rounded.Dns, Color(0xFF60A5FA), "Port", state.port.toString())
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricTile(Modifier.weight(1f), Icons.Rounded.Group, Color(0xFF818CF8), "Clients", state.clients.toString())
+            MetricTile(Modifier.weight(1f), Icons.Rounded.Verified, RaazColors.PurpleNeon, "Version", state.version)
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
 
-        // Server Activity Live Graph Card (Matches Image Panel 3 Neon Green Wave)
-        NeonCard(
-            modifier = Modifier.fillMaxWidth(),
-            cornerRadius = 20.dp,
-            borderColor = RaazColors.IndigoBorder.copy(alpha = 0.65f)
-        ) {
+        // Live Activity Chart + API Endpoints
+        NeonCard(modifier = Modifier.fillMaxWidth(), borderColor = RaazColors.IndigoBorder.copy(alpha = 0.65f)) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Server Activity",
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text("Server Activity", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(
-                                if (state.isRunning) RaazColors.GreenNeon.copy(alpha = 0.2f)
-                                else RaazColors.RedNeon.copy(alpha = 0.2f)
-                            )
-                            .border(
-                                1.dp,
-                                if (state.isRunning) RaazColors.GreenNeon else RaazColors.RedNeon,
-                                RoundedCornerShape(50)
-                            )
+                            .background(if (state.isRunning) RaazColors.GreenNeon.copy(alpha = 0.2f) else RaazColors.RedNeon.copy(alpha = 0.2f))
+                            .border(1.dp, if (state.isRunning) RaazColors.GreenNeon else RaazColors.RedNeon, RoundedCornerShape(50))
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = if (state.isRunning) RaazColors.GreenNeon else RaazColors.RedNeon,
-                            modifier = Modifier.size(13.dp)
-                        )
+                        Icon(Icons.Rounded.CheckCircle, null, tint = if (state.isRunning) RaazColors.GreenNeon else RaazColors.RedNeon, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (state.isRunning) "Active" else "Idle",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text(if (state.isRunning) "Active" else "Idle", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
                 Spacer(Modifier.height(12.dp))
+                LiveActivityChart(state.activityPoints, state.isRunning, Modifier.fillMaxWidth().height(120.dp))
 
-                LiveActivityChart(
-                    points = state.activityPoints,
-                    isRunning = state.isRunning,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(124.dp)
-                )
-
-                Spacer(Modifier.height(14.dp))
-
-                Text(
-                    text = "API Endpoints (Tap to inspect live JSON)",
-                    color = RaazColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
-
+                Spacer(Modifier.height(12.dp))
+                Text("API Endpoints", color = RaazColors.TextSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(8.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("/api/status", "/api/config", "/api/logs").forEach { path ->
                         Box(
                             modifier = Modifier
@@ -313,77 +240,43 @@ fun DashboardScreen(
                                 .border(1.dp, RaazColors.IndigoBorder, RoundedCornerShape(10.dp))
                                 .clickable {
                                     endpointTitle = path
-                                    endpointBody = "Fetching $path..."
-                                    scope.launch {
-                                        endpointBody = onFetchEndpoint(path)
-                                    }
+                                    endpointBody = "Loading..."
+                                    scope.launch { endpointBody = onFetchEndpoint(path) }
                                 }
                                 .padding(vertical = 9.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = path,
-                                color = RaazColors.CyanNeon,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Text(path, color = RaazColors.CyanNeon, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
 
                 Spacer(Modifier.height(14.dp))
 
-                // Bright Green Open Dashboard CTA (Matches Image Panel 3)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(Color(0xFF15803D), Color(0xFF22C55E))
-                            )
-                        )
-                        .clickable { showWebView = true }
+                        .background(Brush.horizontalGradient(listOf(Color(0xFF15803D), Color(0xFF22C55E))))
+                        .clickable { webViewUrl = state.localUrl + "/files" }
                         .padding(vertical = 13.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Open Dashboard",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                        Text("Open LAN File Manager", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
                         Spacer(Modifier.width(8.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.OpenInNew,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Icon(Icons.Rounded.OpenInNew, null, tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
             }
         }
-
-        Spacer(Modifier.height(16.dp))
     }
 
-    // Endpoint Live JSON Inspector Dialog
     if (endpointTitle != null) {
         AlertDialog(
             onDismissRequest = { endpointTitle = null },
             containerColor = RaazColors.CardElevated,
-            title = {
-                Text(
-                    text = "GET $endpointTitle",
-                    color = RaazColors.CyanNeon,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp
-                )
-            },
+            title = { Text("GET $endpointTitle", color = RaazColors.CyanNeon, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
             text = {
                 Box(
                     modifier = Modifier
@@ -394,41 +287,28 @@ fun DashboardScreen(
                         .verticalScroll(rememberScrollState())
                         .padding(12.dp)
                 ) {
-                    Text(
-                        text = endpointBody,
-                        color = RaazColors.GreenSoft,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp
-                    )
+                    Text(endpointBody, color = RaazColors.GreenSoft, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     clipboard.setText(AnnotatedString(endpointBody))
                     Toast.makeText(context, "JSON copied", Toast.LENGTH_SHORT).show()
-                }) {
-                    Text("Copy JSON", color = RaazColors.CyanNeon, fontWeight = FontWeight.Bold)
-                }
+                }) { Text("Copy", color = RaazColors.CyanNeon, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { endpointTitle = null }) {
-                    Text("Close", color = RaazColors.TextMuted)
-                }
+                TextButton(onClick = { endpointTitle = null }) { Text("Close", color = RaazColors.TextMuted) }
             }
         )
     }
 
-    // Full-Screen In-App Local Server WebView Modal
-    if (showWebView) {
+    if (webViewUrl != null) {
+        val target = webViewUrl!!
         Dialog(
-            onDismissRequest = { showWebView = false },
+            onDismissRequest = { webViewUrl = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(RaazColors.BgTop)
-            ) {
+            Column(modifier = Modifier.fillMaxSize().background(RaazColors.BgTop)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -436,25 +316,14 @@ fun DashboardScreen(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = state.localUrl,
-                        color = RaazColors.CyanNeon,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Text(target, color = RaazColors.CyanNeon, fontFamily = FontFamily.Monospace, fontSize = 12.sp, modifier = Modifier.weight(1f))
                     TextButton(onClick = {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(state.localUrl)))
-                        }
-                    }) {
-                        Text("Browser", color = RaazColors.GreenSoft, fontWeight = FontWeight.Bold)
-                    }
-                    IconButton(onClick = { showWebView = false }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
+                    }) { Text("Browser", color = RaazColors.GreenSoft, fontWeight = FontWeight.Bold) }
+                    IconButton(onClick = { webViewUrl = null }) {
+                        Icon(Icons.Rounded.Close, "Close", tint = Color.White)
                     }
                 }
-
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -462,7 +331,7 @@ fun DashboardScreen(
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             webViewClient = WebViewClient()
-                            loadUrl(state.localUrl)
+                            loadUrl(target)
                         }
                     }
                 )
@@ -472,52 +341,29 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun MetricTile(
-    modifier: Modifier = Modifier,
-    icon: ImageVector,
-    accent: Color,
-    label: String,
-    value: String
-) {
+private fun MetricTile(modifier: Modifier, icon: ImageVector, accent: Color, label: String, value: String) {
     NeonCard(
         modifier = modifier,
         cornerRadius = 16.dp,
         borderColor = accent.copy(alpha = 0.45f),
         fillColors = listOf(Color(0xFF191C42), Color(0xFF111330))
     ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(modifier = Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(accent.copy(alpha = 0.16f)),
+                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(accent.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
-            }
+            ) { Icon(icon, null, tint = accent, modifier = Modifier.size(20.dp)) }
             Spacer(Modifier.width(10.dp))
             Column {
-                Text(text = label, color = RaazColors.TextSecondary, fontSize = 12.sp)
-                Text(
-                    text = value,
-                    color = Color.White,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
+                Text(label, color = RaazColors.TextSecondary, fontSize = 11.5.sp)
+                Text(value, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
             }
         }
     }
 }
 
 @Composable
-private fun LiveActivityChart(
-    points: List<Int>,
-    isRunning: Boolean,
-    modifier: Modifier = Modifier
-) {
+private fun LiveActivityChart(points: List<Int>, isRunning: Boolean, modifier: Modifier) {
     val lineColor = if (isRunning) RaazColors.GreenNeon else RaazColors.TextMuted
     Box(
         modifier = modifier
@@ -531,25 +377,14 @@ private fun LiveActivityChart(
             val w = size.width
             val h = size.height
             val stepX = w / (points.size - 1)
-
-            // Subtle horizontal grid lines
             for (g in 1..3) {
-                val y = h * (g / 4f)
-                drawLine(
-                    color = Color.White.copy(alpha = 0.06f),
-                    start = Offset(0f, y),
-                    end = Offset(w, y),
-                    strokeWidth = 1f
-                )
+                drawLine(Color.White.copy(alpha = 0.06f), Offset(0f, h * g / 4f), Offset(w, h * g / 4f), 1f)
             }
-
             val linePath = Path()
             val fillPath = Path()
-
             points.forEachIndexed { idx, value ->
                 val x = idx * stepX
-                val norm = (value.coerceIn(5, 100) / 100f)
-                val y = h - (norm * h * 0.85f) - h * 0.06f
+                val y = h - ((value.coerceIn(5, 100) / 100f) * h * 0.85f) - h * 0.06f
                 if (idx == 0) {
                     linePath.moveTo(x, y)
                     fillPath.moveTo(x, h)
@@ -561,28 +396,8 @@ private fun LiveActivityChart(
             }
             fillPath.lineTo(w, h)
             fillPath.close()
-
-            drawPath(
-                path = fillPath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(lineColor.copy(alpha = 0.36f), Color.Transparent)
-                )
-            )
-            drawPath(
-                path = linePath,
-                color = lineColor,
-                style = Stroke(width = 5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
-
-            // Glowing nodes
-            points.forEachIndexed { idx, value ->
-                if (idx % 3 == 0 || idx == points.lastIndex) {
-                    val x = idx * stepX
-                    val y = h - ((value.coerceIn(5, 100) / 100f) * h * 0.85f) - h * 0.06f
-                    drawCircle(color = lineColor.copy(alpha = 0.35f), radius = 10f, center = Offset(x, y))
-                    drawCircle(color = Color.White, radius = 4f, center = Offset(x, y))
-                }
-            }
+            drawPath(fillPath, Brush.verticalGradient(listOf(lineColor.copy(alpha = 0.35f), Color.Transparent)))
+            drawPath(linePath, lineColor, style = Stroke(5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }

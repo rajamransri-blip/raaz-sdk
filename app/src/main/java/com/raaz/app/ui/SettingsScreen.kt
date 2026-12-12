@@ -73,6 +73,7 @@ fun SettingsScreen(
 
     var botToken by remember { mutableStateOf(initialConfig.telegramBotToken ?: "") }
     var authChats by remember { mutableStateOf(initialConfig.authorizedChatIds ?: "") }
+    var toolchainUrl by remember { mutableStateOf(initialConfig.toolchainZipUrl ?: "") }
     var serverPort by remember { mutableStateOf(initialConfig.serverPort.toString()) }
     var notifTitle by remember { mutableStateOf(initialConfig.notificationTitle ?: "RAAZ Always-On SDK") }
     var autoBoot by remember { mutableStateOf(initialConfig.autoStartOnBoot) }
@@ -83,8 +84,7 @@ fun SettingsScreen(
 
     val isIgnoringBattery = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val pm = context.getSystemService(PowerManager::class.java)
-            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
         } else true
     }
 
@@ -95,7 +95,7 @@ fun SettingsScreen(
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Telegram Bot Control Card (Matches Image Panel 2)
+        // Telegram Bot Control Card
         NeonCard(
             modifier = Modifier.fillMaxWidth(),
             borderColor = RaazColors.CyanNeon.copy(alpha = 0.6f),
@@ -108,31 +108,18 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = null,
-                            tint = RaazColors.CyanNeon,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Icon(Icons.AutoMirrored.Rounded.Send, null, tint = RaazColors.CyanNeon, modifier = Modifier.size(21.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Telegram Bot Control",
-                            color = Color.White,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text("Telegram Bot Control", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
-
                     if (state.botUsername.isNotBlank()) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(RaazColors.CyanNeon.copy(alpha = 0.18f))
+                                .background(RaazColors.CyanNeon.copy(alpha = 0.2f))
                                 .clickable {
                                     runCatching {
-                                        context.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/${state.botUsername}"))
-                                        )
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/${state.botUsername}")))
                                     }
                                 }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -144,46 +131,30 @@ fun SettingsScreen(
                         }
                     }
                 }
-
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Status: ${state.telegramStatus}",
-                    color = RaazColors.GreenSoft,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "Commands: /start  /status  /config  /server  /update  /logs  /restart  /ping",
-                    color = RaazColors.TextMuted,
-                    fontSize = 11.sp
-                )
-
+                Text("Status: ${state.telegramStatus}", color = RaazColors.GreenSoft, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("/start  /server  /compiler  /compile  /video  /image  /update  /files", color = RaazColors.TextMuted, fontSize = 11.sp)
                 Spacer(Modifier.height(12.dp))
-                RaazInputField("Telegram Bot Token (Pre-connected)", botToken) { botToken = it }
+                RaazInput("Telegram Bot Token", botToken) { botToken = it }
                 Spacer(Modifier.height(10.dp))
-                RaazInputField("Authorized Chat IDs (comma separated, blank = all)", authChats) { authChats = it }
+                RaazInput("Authorized Chat IDs (blank = allow all)", authChats) { authChats = it }
             }
         }
 
-        // Local Server & Always-On Boot Config
-        NeonCard(
-            modifier = Modifier.fillMaxWidth(),
-            borderColor = RaazColors.PurpleNeon.copy(alpha = 0.55f)
-        ) {
+        // Server, Compiler Toolchain & Boot Settings
+        NeonCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Tune, null, tint = RaazColors.PurpleNeon, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Server & Boot Engine", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("Server, Compiler & Boot", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(12.dp))
-                RaazInputField(
-                    label = "Local Server Port (1025 - 65534)",
-                    value = serverPort,
-                    keyboardType = KeyboardType.Number
-                ) { serverPort = it.filter { ch -> ch.isDigit() } }
+                RaazInput("Toolchain ZIP URL (GitHub Release v3.0.0)", toolchainUrl) { toolchainUrl = it }
                 Spacer(Modifier.height(10.dp))
-                RaazInputField("Foreground Notification Title", notifTitle) { notifTitle = it }
+                RaazInput("Local Server Port", serverPort, KeyboardType.Number) { serverPort = it.filter(Char::isDigit) }
+                Spacer(Modifier.height(10.dp))
+                RaazInput("Notification Title", notifTitle) { notifTitle = it }
                 Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -192,39 +163,33 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Auto Start on Boot", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Text("Phone restart hote hi SDK + Server auto-launch", color = RaazColors.TextMuted, fontSize = 11.sp)
+                        Text("Device restart hote hi SDK + Bot auto-start", color = RaazColors.TextMuted, fontSize = 11.sp)
                     }
                     Switch(
                         checked = autoBoot,
                         onCheckedChange = { autoBoot = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = RaazColors.GreenNeon
-                        )
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = RaazColors.GreenNeon)
                     )
                 }
             }
         }
 
-        // Supabase Remote Config & Auto Update
-        NeonCard(
-            modifier = Modifier.fillMaxWidth(),
-            borderColor = RaazColors.IndigoBorder.copy(alpha = 0.6f)
-        ) {
+        // Supabase & Update Card
+        NeonCard(modifier = Modifier.fillMaxWidth(), borderColor = RaazColors.IndigoBorder.copy(alpha = 0.6f)) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Shield, null, tint = RaazColors.GreenNeon, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Supabase Remote Config & Update", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("Supabase & In-App Update", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(4.dp))
-                Text("Sync State: ${state.supabaseStatus}", color = RaazColors.TextSecondary, fontSize = 12.sp)
+                Text("Sync: ${state.supabaseStatus}", color = RaazColors.TextSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(10.dp))
-                RaazInputField("Supabase Project URL (optional)", supaUrl) { supaUrl = it }
+                RaazInput("Supabase URL (optional)", supaUrl) { supaUrl = it }
                 Spacer(Modifier.height(10.dp))
-                RaazInputField("Supabase Anon Key (optional)", supaKey) { supaKey = it }
+                RaazInput("Supabase Anon Key (optional)", supaKey) { supaKey = it }
                 Spacer(Modifier.height(10.dp))
-                RaazInputField("Update Manifest JSON URL (optional)", updateUrl) { updateUrl = it }
+                RaazInput("Update Manifest JSON URL (optional)", updateUrl) { updateUrl = it }
 
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -240,9 +205,7 @@ fun SettingsScreen(
                             }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
-                    ) {
-                        Text("Sync Supabase", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
+                    ) { Text("Sync Supabase", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
 
                     Box(
                         modifier = Modifier
@@ -251,32 +214,23 @@ fun SettingsScreen(
                             .background(RaazColors.CyanNeon.copy(alpha = 0.2f))
                             .border(1.dp, RaazColors.CyanNeon, RoundedCornerShape(10.dp))
                             .clickable {
-                                updateResult = "Checking update..."
+                                updateResult = "Checking..."
                                 scope.launch {
-                                    updateResult = withContext(Dispatchers.IO) {
-                                        UpdateManager.checkUpdateSync(context)
-                                    }
+                                    updateResult = withContext(Dispatchers.IO) { UpdateManager.checkUpdateSync(context) }
                                 }
                             }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
-                    ) {
-                        Text("Check Update", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
+                    ) { Text("Check Update", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                 }
-
                 if (updateResult != null) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = updateResult ?: "",
-                        color = RaazColors.GreenSoft,
-                        fontSize = 12.sp
-                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(updateResult ?: "", color = RaazColors.GreenSoft, fontSize = 12.sp)
                 }
             }
         }
 
-        // Always-On Background Reliability (Battery Optimization)
+        // Battery Whitelist
         NeonCard(
             modifier = Modifier.fillMaxWidth(),
             borderColor = RaazColors.AmberNeon.copy(alpha = 0.55f),
@@ -288,10 +242,9 @@ fun SettingsScreen(
                     .clickable {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                             runCatching {
-                                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                    data = Uri.parse("package:${context.packageName}")
-                                }
-                                context.startActivity(intent)
+                                context.startActivity(
+                                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
+                                )
                             }
                         }
                     }
@@ -302,16 +255,10 @@ fun SettingsScreen(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isIgnoringBattery) "24x7 Unrestricted Background Active" else "Enable Unrestricted Background",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
+                        if (isIgnoringBattery) "24x7 Unrestricted Background Active" else "Allow Unrestricted Background",
+                        color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp
                     )
-                    Text(
-                        text = "Tap to whitelist battery optimization so polling never sleeps",
-                        color = Color(0xFFFDE68A),
-                        fontSize = 11.sp
-                    )
+                    Text("Tap to keep Telegram Bot & Server running 24x7", color = Color(0xFFFDE68A), fontSize = 11.sp)
                 }
             }
         }
@@ -321,15 +268,12 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(RaazColors.VioletGlow, RaazColors.PurpleNeon, RaazColors.CyanNeon)
-                    )
-                )
+                .background(Brush.horizontalGradient(listOf(RaazColors.VioletGlow, RaazColors.PurpleNeon, RaazColors.CyanNeon)))
                 .clickable {
                     val cfg = RaazConfig().apply {
                         telegramBotToken = botToken.trim()
                         authorizedChatIds = authChats.trim()
+                        toolchainZipUrl = toolchainUrl.trim()
                         supabaseUrl = supaUrl.trim()
                         supabaseAnonKey = supaKey.trim()
                         updateManifestUrl = updateUrl.trim()
@@ -338,33 +282,21 @@ fun SettingsScreen(
                         notificationTitle = notifTitle.ifBlank { "RAAZ Always-On SDK" }
                     }
                     onSaveAndRestart(cfg)
-                    Toast.makeText(context, "Settings saved & SDK restarted!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Saved & SDK Restarted!", Toast.LENGTH_SHORT).show()
                 }
                 .padding(vertical = 15.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = "Save Config & Restart SDK",
-                color = Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
+            Text("Save Config & Restart SDK", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
         }
-
-        Spacer(Modifier.height(16.dp))
     }
 }
 
 @Composable
-private fun RaazInputField(
-    label: String,
-    value: String,
-    keyboardType: KeyboardType = KeyboardType.Text,
-    onValueChange: (String) -> Unit
-) {
+private fun RaazInput(label: String, value: String, keyboardType: KeyboardType = KeyboardType.Text, onChange: (String) -> Unit) {
     OutlinedTextField(
         value = value,
-        onValueChange = onValueChange,
+        onValueChange = onChange,
         label = { Text(label, fontSize = 12.sp) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
