@@ -1,4 +1,4 @@
-name: Build & Push RAAZ Always-On SDK (AAR + JAR)
+name: Build & Push RAAZ Always-On SDK v2 (AAR + JAR + D8 Check)
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  build-raaz-sdk:
+  build-raaz-sdk-v2:
     runs-on: ubuntu-latest
 
     steps:
@@ -30,13 +30,14 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Generate Gradle Project Files
+      - name: Generate Project Structure & Gradle Files
         run: |
           mkdir -p raaz-sdk/src/main/java/com/raaz/sdk/engine
           mkdir -p raaz-sdk/src/main/java/com/raaz/sdk/server
           mkdir -p raaz-sdk/src/main/java/com/raaz/sdk/telegram
           mkdir -p raaz-sdk/src/main/java/com/raaz/sdk/service
           mkdir -p raaz-sdk/src/main/java/com/raaz/sdk/receiver
+          mkdir -p raaz-sdk/src/main/java/com/raaz/sdk/ui
           mkdir -p releases
 
           cat << 'EOF' > settings.gradle
@@ -130,6 +131,7 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
               <application>
                   <service
@@ -148,18 +150,32 @@ jobs:
                           <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                       </intent-filter>
                   </receiver>
+
+                  <activity
+                      android:name="com.raaz.sdk.ui.RaazMediaActivity"
+                      android:exported="false"
+                      android:launchMode="singleTop"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
+                  <provider
+                      android:name="com.raaz.sdk.engine.RaazFileProvider"
+                      android:authorities="${applicationId}.raaz.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true" />
               </application>
 
           </manifest>
           EOF
 
-      - name: Generate RAAZ SDK Core Config & Engines
+      - name: Generate Core Config, Storage, FileProvider, Media & Update Engines
         run: |
           cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/RaazConfig.java
           package com.raaz.sdk;
 
           import android.content.Context;
           import android.content.SharedPreferences;
+          import org.json.JSONObject;
 
           public class RaazConfig {
               private static final String PREFS = "raaz_sdk_prefs";
@@ -172,6 +188,10 @@ jobs:
               public String supabaseUrl = "";
               public String supabaseAnonKey = "";
               public String updateManifestUrl = "";
+              public String githubRepo = "";
+              public String githubWorkflow = "build-apk.yml";
+              public String githubToken = "";
+              public String remoteKvJson = "{}";
               public int serverPort = DEFAULT_PORT;
               public boolean autoStartOnBoot = true;
               public String notificationTitle = "RAAZ Always-On SDK";
@@ -188,6 +208,10 @@ jobs:
                   c.supabaseUrl = sp.getString("supabase_url", "");
                   c.supabaseAnonKey = sp.getString("supabase_key", "");
                   c.updateManifestUrl = sp.getString("update_url", "");
+                  c.githubRepo = sp.getString("gh_repo", "");
+                  c.githubWorkflow = sp.getString("gh_workflow", "build-apk.yml");
+                  c.githubToken = sp.getString("gh_token", "");
+                  c.remoteKvJson = sp.getString("remote_kv", "{}");
                   c.serverPort = sp.getInt("server_port", DEFAULT_PORT);
                   c.autoStartOnBoot = sp.getBoolean("auto_boot", true);
                   c.notificationTitle = sp.getString("notif_title", "RAAZ Always-On SDK");
@@ -202,14 +226,39 @@ jobs:
                           : telegramBotToken.trim();
                   sp.edit()
                           .putString("bot_token", finalToken)
-                          .putString("auth_chats", authorizedChatIds != null ? authorizedChatIds.trim() : "")
-                          .putString("supabase_url", supabaseUrl != null ? supabaseUrl.trim() : "")
-                          .putString("supabase_key", supabaseAnonKey != null ? supabaseAnonKey.trim() : "")
-                          .putString("update_url", updateManifestUrl != null ? updateManifestUrl.trim() : "")
+                          .putString("auth_chats", safe(authorizedChatIds))
+                          .putString("supabase_url", safe(supabaseUrl))
+                          .putString("supabase_key", safe(supabaseAnonKey))
+                          .putString("update_url", safe(updateManifestUrl))
+                          .putString("gh_repo", safe(githubRepo))
+                          .putString("gh_workflow", githubWorkflow != null && !githubWorkflow.trim().isEmpty() ? githubWorkflow.trim() : "build-apk.yml")
+                          .putString("gh_token", safe(githubToken))
+                          .putString("remote_kv", remoteKvJson != null && !remoteKvJson.trim().isEmpty() ? remoteKvJson : "{}")
                           .putInt("server_port", serverPort > 1024 && serverPort < 65535 ? serverPort : DEFAULT_PORT)
                           .putBoolean("auto_boot", autoStartOnBoot)
-                          .putString("notif_title", notificationTitle != null ? notificationTitle : "RAAZ Always-On SDK")
+                          .putString("notif_title", notificationTitle != null && !notificationTitle.trim().isEmpty() ? notificationTitle : "RAAZ Always-On SDK")
                           .apply();
+              }
+
+              public void setKv(String key, String value) {
+                  try {
+                      JSONObject obj = new JSONObject(remoteKvJson != null ? remoteKvJson : "{}");
+                      obj.put(key, value);
+                      remoteKvJson = obj.toString();
+                  } catch (Exception ignored) {}
+              }
+
+              public String getKv(String key, String defaultValue) {
+                  try {
+                      JSONObject obj = new JSONObject(remoteKvJson != null ? remoteKvJson : "{}");
+                      return obj.optString(key, defaultValue);
+                  } catch (Exception e) {
+                      return defaultValue;
+                  }
+              }
+
+              private String safe(String s) {
+                  return s == null ? "" : s.trim();
               }
           }
           EOF
@@ -274,6 +323,225 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/engine/StorageManager.java
+          package com.raaz.sdk.engine;
+
+          import android.content.Context;
+          import java.io.File;
+          import java.io.IOException;
+          import java.util.Locale;
+
+          public class StorageManager {
+              public static File getRootDir(Context context) {
+                  File base = context.getApplicationContext().getExternalFilesDir(null);
+                  if (base == null) {
+                      base = context.getApplicationContext().getFilesDir();
+                  }
+                  File root = new File(base, "raaz_storage");
+                  if (!root.exists()) root.mkdirs();
+                  ensureSubDir(root, "media");
+                  ensureSubDir(root, "updates");
+                  ensureSubDir(root, "uploads");
+                  return root;
+              }
+
+              public static File getMediaDir(Context context) {
+                  return ensureSubDir(getRootDir(context), "media");
+              }
+
+              public static File getUpdatesDir(Context context) {
+                  return ensureSubDir(getRootDir(context), "updates");
+              }
+
+              public static File getUploadsDir(Context context) {
+                  return ensureSubDir(getRootDir(context), "uploads");
+              }
+
+              private static File ensureSubDir(File parent, String name) {
+                  File dir = new File(parent, name);
+                  if (!dir.exists()) dir.mkdirs();
+                  return dir;
+              }
+
+              public static File resolveSafeFile(Context context, String relativePath) throws IOException {
+                  File root = getRootDir(context);
+                  String clean = relativePath == null ? "" : relativePath.replace("\\", "/");
+                  while (clean.startsWith("/")) clean = clean.substring(1);
+                  File target = clean.isEmpty() ? root : new File(root, clean);
+                  String rootCanon = root.getCanonicalPath();
+                  String targetCanon = target.getCanonicalPath();
+                  if (!targetCanon.equals(rootCanon) && !targetCanon.startsWith(rootCanon + File.separator)) {
+                      throw new SecurityException("Blocked path traversal: " + relativePath);
+                  }
+                  return target;
+              }
+
+              public static String getRelativePath(Context context, File file) {
+                  try {
+                      String rootCanon = getRootDir(context).getCanonicalPath();
+                      String fileCanon = file.getCanonicalPath();
+                      if (fileCanon.equals(rootCanon)) return "";
+                      if (fileCanon.startsWith(rootCanon + File.separator)) {
+                          return fileCanon.substring(rootCanon.length() + 1).replace("\\", "/");
+                      }
+                  } catch (Exception ignored) {}
+                  return file.getName();
+              }
+
+              public static String sanitizeFileName(String name) {
+                  if (name == null || name.trim().isEmpty()) {
+                      return "file_" + System.currentTimeMillis();
+                  }
+                  String clean = name.replace("\\", "_").replace("/", "_").replace("..", "_").trim();
+                  return clean.isEmpty() ? "file_" + System.currentTimeMillis() : clean;
+              }
+
+              public static String getMimeType(String name) {
+                  String lower = name == null ? "" : name.toLowerCase(Locale.US);
+                  if (lower.endsWith(".mp4")) return "video/mp4";
+                  if (lower.endsWith(".webm")) return "video/webm";
+                  if (lower.endsWith(".mkv")) return "video/x-matroska";
+                  if (lower.endsWith(".3gp")) return "video/3gpp";
+                  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+                  if (lower.endsWith(".png")) return "image/png";
+                  if (lower.endsWith(".gif")) return "image/gif";
+                  if (lower.endsWith(".webp")) return "image/webp";
+                  if (lower.endsWith(".apk")) return "application/vnd.android.package-archive";
+                  if (lower.endsWith(".json")) return "application/json";
+                  if (lower.endsWith(".txt") || lower.endsWith(".log")) return "text/plain; charset=utf-8";
+                  if (lower.endsWith(".html")) return "text/html; charset=utf-8";
+                  if (lower.endsWith(".pdf")) return "application/pdf";
+                  if (lower.endsWith(".zip")) return "application/zip";
+                  return "application/octet-stream";
+              }
+
+              public static boolean isVideoFile(String name) {
+                  String lower = name == null ? "" : name.toLowerCase(Locale.US);
+                  return lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".webm")
+                          || lower.endsWith(".3gp") || lower.endsWith(".mov");
+              }
+
+              public static boolean isImageFile(String name) {
+                  String lower = name == null ? "" : name.toLowerCase(Locale.US);
+                  return lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png")
+                          || lower.endsWith(".webp") || lower.endsWith(".gif");
+              }
+
+              public static String formatSize(long bytes) {
+                  if (bytes < 1024) return bytes + " B";
+                  double kb = bytes / 1024.0;
+                  if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb);
+                  double mb = kb / 1024.0;
+                  if (mb < 1024) return String.format(Locale.US, "%.2f MB", mb);
+                  return String.format(Locale.US, "%.2f GB", mb / 1024.0);
+              }
+          }
+          EOF
+
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/engine/RaazFileProvider.java
+          package com.raaz.sdk.engine;
+
+          import android.content.ContentProvider;
+          import android.content.ContentValues;
+          import android.content.Context;
+          import android.database.Cursor;
+          import android.database.MatrixCursor;
+          import android.net.Uri;
+          import android.os.ParcelFileDescriptor;
+          import android.provider.OpenableColumns;
+          import java.io.File;
+          import java.io.FileNotFoundException;
+
+          public class RaazFileProvider extends ContentProvider {
+
+              public static Uri getUriForFile(Context context, File file) {
+                  String authority = context.getApplicationContext().getPackageName() + ".raaz.fileprovider";
+                  String rel = StorageManager.getRelativePath(context, file);
+                  return new Uri.Builder()
+                          .scheme("content")
+                          .authority(authority)
+                          .encodedPath("/" + Uri.encode(rel, "/"))
+                          .build();
+              }
+
+              @Override
+              public boolean onCreate() {
+                  return true;
+              }
+
+              @Override
+              public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
+                  File file = resolveUri(uri);
+                  if (file == null || !file.exists()) return null;
+
+                  String[] cols = projection != null ? projection : new String[]{
+                          OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE
+                  };
+                  String[] outCols = new String[cols.length];
+                  Object[] values = new Object[cols.length];
+                  int i = 0;
+                  for (String col : cols) {
+                      if (OpenableColumns.DISPLAY_NAME.equals(col)) {
+                          outCols[i] = OpenableColumns.DISPLAY_NAME;
+                          values[i++] = file.getName();
+                      } else if (OpenableColumns.SIZE.equals(col)) {
+                          outCols[i] = OpenableColumns.SIZE;
+                          values[i++] = file.length();
+                      }
+                  }
+                  String[] finalCols = new String[i];
+                  Object[] finalVals = new Object[i];
+                  System.arraycopy(outCols, 0, finalCols, 0, i);
+                  System.arraycopy(values, 0, finalVals, 0, i);
+
+                  MatrixCursor cursor = new MatrixCursor(finalCols, 1);
+                  cursor.addRow(finalVals);
+                  return cursor;
+              }
+
+              @Override
+              public String getType(Uri uri) {
+                  File file = resolveUri(uri);
+                  return file != null ? StorageManager.getMimeType(file.getName()) : "application/octet-stream";
+              }
+
+              @Override
+              public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+                  File file = resolveUri(uri);
+                  if (file == null || !file.exists()) {
+                      throw new FileNotFoundException("File not found for URI: " + uri);
+                  }
+                  return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+              }
+
+              @Override
+              public Uri insert(Uri uri, ContentValues values) {
+                  return null;
+              }
+
+              @Override
+              public int delete(Uri uri, String selection, String[] selectionArgs) {
+                  return 0;
+              }
+
+              @Override
+              public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) {
+                  return 0;
+              }
+
+              private File resolveUri(Uri uri) {
+                  try {
+                      if (getContext() == null || uri == null) return null;
+                      String path = uri.getPath();
+                      if (path == null) return null;
+                      return StorageManager.resolveSafeFile(getContext(), path);
+                  } catch (Exception e) {
+                      return null;
+                  }
+              }
+          }
+          EOF
+
           cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/engine/SecurityEngine.java
           package com.raaz.sdk.engine;
 
@@ -281,7 +549,7 @@ jobs:
 
           public class SecurityEngine {
               public static boolean isAuthorizedTelegramUser(RaazConfig config, String chatId) {
-                  if (chatId == null || chatId.isEmpty()) return false;
+                  if (chatId == null || chatId.trim().isEmpty()) return false;
                   if (config == null || config.authorizedChatIds == null || config.authorizedChatIds.trim().isEmpty()) {
                       return true;
                   }
@@ -356,8 +624,10 @@ jobs:
           import org.json.JSONObject;
           import java.io.BufferedReader;
           import java.io.InputStreamReader;
+          import java.io.OutputStream;
           import java.net.HttpURLConnection;
           import java.net.URL;
+          import java.nio.charset.StandardCharsets;
 
           public class ConfigEngine {
               private static volatile String lastRemoteSyncStatus = "Local Config Active";
@@ -367,58 +637,172 @@ jobs:
               }
 
               public static void syncRemoteConfigAsync(final Context context) {
-                  new Thread(() -> {
-                      RaazConfig config = RaazConfig.load(context);
-                      if (config.supabaseUrl == null || config.supabaseUrl.isEmpty()
-                              || config.supabaseAnonKey == null || config.supabaseAnonKey.isEmpty()) {
-                          lastRemoteSyncStatus = "Local Only (Supabase not set)";
-                          return;
-                      }
-                      HttpURLConnection conn = null;
-                      try {
-                          String base = config.supabaseUrl.endsWith("/")
-                                  ? config.supabaseUrl.substring(0, config.supabaseUrl.length() - 1)
-                                  : config.supabaseUrl;
-                          URL url = new URL(base + "/rest/v1/raaz_config?select=*&limit=1");
-                          conn = (HttpURLConnection) url.openConnection();
-                          conn.setRequestMethod("GET");
-                          conn.setConnectTimeout(8000);
-                          conn.setReadTimeout(8000);
-                          conn.setRequestProperty("apikey", config.supabaseAnonKey);
-                          conn.setRequestProperty("Authorization", "Bearer " + config.supabaseAnonKey);
-                          conn.setRequestProperty("Accept", "application/json");
-
-                          int code = conn.getResponseCode();
-                          if (code >= 200 && code < 300) {
-                              BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-                              StringBuilder sb = new StringBuilder();
-                              String line;
-                              while ((line = br.readLine()) != null) sb.append(line);
-                              br.close();
-
-                              JSONArray arr = new JSONArray(sb.toString());
-                              if (arr.length() > 0) {
-                                  JSONObject row = arr.getJSONObject(0);
-                                  if (row.has("server_port")) config.serverPort = row.optInt("server_port", config.serverPort);
-                                  if (row.has("auto_boot")) config.autoStartOnBoot = row.optBoolean("auto_boot", config.autoStartOnBoot);
-                                  if (row.has("authorized_chat_ids") && !row.isNull("authorized_chat_ids")) {
-                                      config.authorizedChatIds = row.optString("authorized_chat_ids", config.authorizedChatIds);
-                                  }
-                                  config.save(context);
-                              }
-                              lastRemoteSyncStatus = "Supabase Synced OK";
-                              LogManager.log("CONFIG", "Supabase remote config synced");
-                          } else {
-                              lastRemoteSyncStatus = "Supabase HTTP " + code;
-                              LogManager.log("CONFIG", "Supabase sync HTTP " + code);
+                  new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          RaazConfig config = RaazConfig.load(context);
+                          if (config.supabaseUrl == null || config.supabaseUrl.isEmpty()
+                                  || config.supabaseAnonKey == null || config.supabaseAnonKey.isEmpty()) {
+                              lastRemoteSyncStatus = "Local Only (Supabase not set)";
+                              return;
                           }
-                      } catch (Exception e) {
-                          lastRemoteSyncStatus = "Sync Error: " + e.getMessage();
-                          LogManager.log("CONFIG", "Supabase sync failed: " + e.getMessage());
-                      } finally {
-                          if (conn != null) conn.disconnect();
+                          HttpURLConnection conn = null;
+                          try {
+                              String base = config.supabaseUrl.endsWith("/")
+                                      ? config.supabaseUrl.substring(0, config.supabaseUrl.length() - 1)
+                                      : config.supabaseUrl;
+                              URL url = new URL(base + "/rest/v1/raaz_config?select=*&limit=1");
+                              conn = (HttpURLConnection) url.openConnection();
+                              conn.setRequestMethod("GET");
+                              conn.setConnectTimeout(8000);
+                              conn.setReadTimeout(8000);
+                              conn.setRequestProperty("apikey", config.supabaseAnonKey);
+                              conn.setRequestProperty("Authorization", "Bearer " + config.supabaseAnonKey);
+                              conn.setRequestProperty("Accept", "application/json");
+
+                              int code = conn.getResponseCode();
+                              if (code >= 200 && code < 300) {
+                                  BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                                  StringBuilder sb = new StringBuilder();
+                                  String line;
+                                  while ((line = br.readLine()) != null) sb.append(line);
+                                  br.close();
+
+                                  JSONArray arr = new JSONArray(sb.toString());
+                                  if (arr.length() > 0) {
+                                      JSONObject row = arr.getJSONObject(0);
+                                      if (row.has("server_port")) config.serverPort = row.optInt("server_port", config.serverPort);
+                                      if (row.has("auto_boot")) config.autoStartOnBoot = row.optBoolean("auto_boot", config.autoStartOnBoot);
+                                      if (row.has("authorized_chat_ids") && !row.isNull("authorized_chat_ids")) {
+                                          config.authorizedChatIds = row.optString("authorized_chat_ids", config.authorizedChatIds);
+                                      }
+                                      config.save(context);
+                                  }
+                                  lastRemoteSyncStatus = "Supabase Synced OK";
+                                  LogManager.log("CONFIG", "Supabase remote config synced");
+                              } else {
+                                  lastRemoteSyncStatus = "Supabase HTTP " + code;
+                              }
+                          } catch (Exception e) {
+                              lastRemoteSyncStatus = "Sync Error: " + e.getMessage();
+                              LogManager.log("CONFIG", "Supabase sync failed: " + e.getMessage());
+                          } finally {
+                              if (conn != null) conn.disconnect();
+                          }
                       }
                   }, "RaazConfigSync").start();
+              }
+
+              public static String triggerGitHubCloudBuild(Context context) {
+                  RaazConfig config = RaazConfig.load(context);
+                  if (config.githubRepo == null || config.githubRepo.isEmpty()
+                          || config.githubToken == null || config.githubToken.isEmpty()) {
+                      return "GitHub Cloud Build not configured.\nSet it via:\n/setgithub owner/repo build-apk.yml ghp_xxx";
+                  }
+                  HttpURLConnection conn = null;
+                  try {
+                      String api = "https://api.github.com/repos/" + config.githubRepo
+                              + "/actions/workflows/" + config.githubWorkflow + "/dispatches";
+                      conn = (HttpURLConnection) new URL(api).openConnection();
+                      conn.setRequestMethod("POST");
+                      conn.setDoOutput(true);
+                      conn.setConnectTimeout(10000);
+                      conn.setReadTimeout(10000);
+                      conn.setRequestProperty("Authorization", "Bearer " + config.githubToken);
+                      conn.setRequestProperty("Accept", "application/vnd.github+json");
+                      conn.setRequestProperty("Content-Type", "application/json");
+                      byte[] body = "{\"ref\":\"main\"}".getBytes(StandardCharsets.UTF_8);
+                      OutputStream os = conn.getOutputStream();
+                      os.write(body);
+                      os.close();
+                      int code = conn.getResponseCode();
+                      if (code == 204 || (code >= 200 && code < 300)) {
+                          LogManager.log("BUILD", "Triggered GitHub Actions workflow: " + config.githubWorkflow);
+                          return "Cloud APK Build Triggered!\nRepo: " + config.githubRepo + "\nWorkflow: " + config.githubWorkflow;
+                      }
+                      return "GitHub Trigger failed (HTTP " + code + ")";
+                  } catch (Exception e) {
+                      return "Cloud build error: " + e.getMessage();
+                  } finally {
+                      if (conn != null) conn.disconnect();
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/engine/MediaManager.java
+          package com.raaz.sdk.engine;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.os.Build;
+          import com.raaz.sdk.ui.RaazMediaActivity;
+          import java.io.File;
+
+          public class MediaManager {
+              private static final String MEDIA_CHANNEL = "raaz_sdk_media_alerts";
+              public static volatile String LAST_MEDIA_TYPE = "";
+              public static volatile String LAST_MEDIA_SOURCE = "";
+              public static volatile String LAST_MEDIA_TITLE = "";
+              public static volatile String LAST_MEDIA_LAN_PATH = "";
+
+              public static void openMedia(Context context, String type, String source, String title, String lanRelPath) {
+                  LAST_MEDIA_TYPE = type;
+                  LAST_MEDIA_SOURCE = source;
+                  LAST_MEDIA_TITLE = title != null ? title : "RAAZ Media";
+                  LAST_MEDIA_LAN_PATH = lanRelPath != null ? lanRelPath : "";
+
+                  LogManager.log("MEDIA", "Opening " + type + ": " + LAST_MEDIA_TITLE);
+
+                  Intent intent = new Intent(context.getApplicationContext(), RaazMediaActivity.class);
+                  intent.putExtra(RaazMediaActivity.EXTRA_TYPE, type);
+                  intent.putExtra(RaazMediaActivity.EXTRA_SOURCE, source);
+                  intent.putExtra(RaazMediaActivity.EXTRA_TITLE, LAST_MEDIA_TITLE);
+                  intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+
+                  try {
+                      context.getApplicationContext().startActivity(intent);
+                  } catch (Exception e) {
+                      LogManager.log("MEDIA", "Direct launch fallback to notification: " + e.getMessage());
+                  }
+
+                  postMediaNotification(context, type, LAST_MEDIA_TITLE, intent);
+              }
+
+              public static void openLocalMediaFile(Context context, File file) {
+                  String type = StorageManager.isVideoFile(file.getName()) ? "video" : "image";
+                  String rel = StorageManager.getRelativePath(context, file);
+                  openMedia(context, type, file.getAbsolutePath(), file.getName(), rel);
+              }
+
+              private static void postMediaNotification(Context context, String type, String title, Intent intent) {
+                  try {
+                      NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                      if (nm == null) return;
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          NotificationChannel ch = new NotificationChannel(
+                                  MEDIA_CHANNEL, "RAAZ Media & Updates", NotificationManager.IMPORTANCE_HIGH);
+                          nm.createNotificationChannel(ch);
+                      }
+                      int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+                      if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+                      PendingIntent pi = PendingIntent.getActivity(context, 8091, intent, flags);
+
+                      Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                              ? new Notification.Builder(context, MEDIA_CHANNEL)
+                              : new Notification.Builder(context);
+                      Notification n = b.setContentTitle("RAAZ " + type.toUpperCase() + " Ready")
+                              .setContentText("Tap to play: " + title)
+                              .setSmallIcon(android.R.drawable.ic_media_play)
+                              .setAutoCancel(true)
+                              .setContentIntent(pi)
+                              .build();
+                      nm.notify(8091, n);
+                  } catch (Exception ignored) {}
               }
           }
           EOF
@@ -426,27 +810,41 @@ jobs:
           cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/engine/UpdateManager.java
           package com.raaz.sdk.engine;
 
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
           import android.content.Context;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.provider.Settings;
           import com.raaz.sdk.RAAZSDK;
           import com.raaz.sdk.RaazConfig;
           import org.json.JSONObject;
           import java.io.BufferedReader;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
           import java.io.InputStreamReader;
           import java.net.HttpURLConnection;
           import java.net.URL;
 
           public class UpdateManager {
+              private static final String UPDATE_CHANNEL = "raaz_sdk_media_alerts";
+
               public static String checkUpdateSync(Context context) {
                   RaazConfig config = RaazConfig.load(context);
                   if (config.updateManifestUrl == null || config.updateManifestUrl.isEmpty()) {
-                      return "Current Version: v" + RAAZSDK.VERSION + "\nStatus: Up to date.";
+                      return "Current Version: v" + RAAZSDK.VERSION
+                              + "\nSend an .apk file directly here OR use:\n/update https://your-link/app.apk";
                   }
                   HttpURLConnection conn = null;
                   try {
                       URL url = new URL(config.updateManifestUrl);
                       conn = (HttpURLConnection) url.openConnection();
-                      conn.setConnectTimeout(8000);
-                      conn.setReadTimeout(8000);
+                      conn.setConnectTimeout(10000);
+                      conn.setReadTimeout(10000);
                       int code = conn.getResponseCode();
                       if (code >= 200 && code < 300) {
                           BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
@@ -457,10 +855,10 @@ jobs:
                           JSONObject json = new JSONObject(sb.toString());
                           String latest = json.optString("version", RAAZSDK.VERSION);
                           String downloadUrl = json.optString("download_url", "");
-                          if (!latest.equals(RAAZSDK.VERSION)) {
-                              return "Update Available: v" + latest + "\nCurrent: v" + RAAZSDK.VERSION + "\nDownload: " + downloadUrl;
+                          if (!latest.equals(RAAZSDK.VERSION) && !downloadUrl.isEmpty()) {
+                              return downloadAndInstallApk(context, downloadUrl, "update_v" + latest + ".apk");
                           }
-                          return "Up to date! Running latest v" + RAAZSDK.VERSION;
+                          return "Up to date! Running v" + RAAZSDK.VERSION;
                       }
                       return "Update check failed (HTTP " + code + ")";
                   } catch (Exception e) {
@@ -469,10 +867,308 @@ jobs:
                       if (conn != null) conn.disconnect();
                   }
               }
+
+              public static String downloadAndInstallApk(Context context, String apkUrl, String fileName) {
+                  HttpURLConnection conn = null;
+                  try {
+                      File outDir = StorageManager.getUpdatesDir(context);
+                      File outFile = new File(outDir, StorageManager.sanitizeFileName(fileName));
+                      conn = (HttpURLConnection) new URL(apkUrl).openConnection();
+                      conn.setInstanceFollowRedirects(true);
+                      conn.setConnectTimeout(15000);
+                      conn.setReadTimeout(60000);
+                      int code = conn.getResponseCode();
+                      if (code < 200 || code >= 300) {
+                          return "APK download failed (HTTP " + code + ")";
+                      }
+                      InputStream in = conn.getInputStream();
+                      FileOutputStream fos = new FileOutputStream(outFile);
+                      byte[] buf = new byte[16384];
+                      int len;
+                      while ((len = in.read(buf)) != -1) {
+                          fos.write(buf, 0, len);
+                      }
+                      fos.flush();
+                      fos.close();
+                      in.close();
+
+                      LogManager.log("UPDATE", "Downloaded APK: " + outFile.getName() + " (" + StorageManager.formatSize(outFile.length()) + ")");
+                      return installApk(context, outFile);
+                  } catch (Exception e) {
+                      LogManager.log("UPDATE", "Download error: " + e.getMessage());
+                      return "APK Download Error: " + e.getMessage();
+                  } finally {
+                      if (conn != null) conn.disconnect();
+                  }
+              }
+
+              public static File getLatestLocalApk(Context context) {
+                  File dir = StorageManager.getUpdatesDir(context);
+                  File[] files = dir.listFiles();
+                  if (files == null || files.length == 0) return null;
+                  File latest = null;
+                  for (File f : files) {
+                      if (f.isFile() && f.getName().toLowerCase().endsWith(".apk")) {
+                          if (latest == null || f.lastModified() > latest.lastModified()) {
+                              latest = f;
+                          }
+                      }
+                  }
+                  return latest;
+              }
+
+              public static String installApk(Context context, File apkFile) {
+                  if (apkFile == null || !apkFile.exists()) {
+                      return "No APK file found in updates folder.";
+                  }
+                  Context appCtx = context.getApplicationContext();
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      if (!appCtx.getPackageManager().canRequestPackageInstalls()) {
+                          Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                  Uri.parse("package:" + appCtx.getPackageName()));
+                          permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          try {
+                              appCtx.startActivity(permIntent);
+                          } catch (Exception ignored) {}
+                          postInstallNotification(appCtx, "Allow Unknown Apps Permission",
+                                  "Tap to allow app installs for " + apkFile.getName(), permIntent);
+                          return "APK saved (" + StorageManager.formatSize(apkFile.length()) + ").\nEnable 'Install unknown apps' on phone, then tap 'Install Latest APK'.";
+                      }
+                  }
+
+                  Uri apkUri = RaazFileProvider.getUriForFile(appCtx, apkFile);
+                  Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                  installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                  installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+                  try {
+                      appCtx.startActivity(installIntent);
+                  } catch (Exception e) {
+                      LogManager.log("UPDATE", "Install prompt via notification: " + e.getMessage());
+                  }
+
+                  postInstallNotification(appCtx, "RAAZ In-App Update Ready",
+                          "Tap to install " + apkFile.getName(), installIntent);
+
+                  return "Update Installer Launched!\nFile: " + apkFile.getName()
+                          + "\nSize: " + StorageManager.formatSize(apkFile.length())
+                          + "\n(Tap notification on phone if screen was locked)";
+              }
+
+              private static void postInstallNotification(Context context, String title, String text, Intent intent) {
+                  try {
+                      NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                      if (nm == null) return;
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          NotificationChannel ch = new NotificationChannel(
+                                  UPDATE_CHANNEL, "RAAZ Media & Updates", NotificationManager.IMPORTANCE_HIGH);
+                          nm.createNotificationChannel(ch);
+                      }
+                      int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+                      if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+                      PendingIntent pi = PendingIntent.getActivity(context, 8092, intent, flags);
+
+                      Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                              ? new Notification.Builder(context, UPDATE_CHANNEL)
+                              : new Notification.Builder(context);
+                      Notification n = b.setContentTitle(title)
+                              .setContentText(text)
+                              .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                              .setAutoCancel(true)
+                              .setContentIntent(pi)
+                              .build();
+                      nm.notify(8092, n);
+                  } catch (Exception ignored) {}
+              }
           }
           EOF
 
-      - name: Generate Local Server, Telegram Bot Client, Service, Boot Receiver & Public SDK API
+      - name: Generate Built-In Fullscreen Media Activity (Video + Image Player)
+        run: |
+          cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/ui/RaazMediaActivity.java
+          package com.raaz.sdk.ui;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.Color;
+          import android.media.MediaPlayer;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.FrameLayout;
+          import android.widget.ImageView;
+          import android.widget.LinearLayout;
+          import android.widget.MediaController;
+          import android.widget.ProgressBar;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import android.widget.VideoView;
+          import com.raaz.sdk.engine.LogManager;
+          import java.io.File;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+
+          public class RaazMediaActivity extends Activity {
+              public static final String EXTRA_TYPE = "raaz_media_type";
+              public static final String EXTRA_SOURCE = "raaz_media_source";
+              public static final String EXTRA_TITLE = "raaz_media_title";
+
+              private VideoView videoView;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  renderIntent(getIntent());
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  setIntent(intent);
+                  renderIntent(intent);
+              }
+
+              private void renderIntent(Intent intent) {
+                  String type = intent.getStringExtra(EXTRA_TYPE);
+                  final String source = intent.getStringExtra(EXTRA_SOURCE);
+                  String title = intent.getStringExtra(EXTRA_TITLE);
+                  if (type == null) type = "video";
+                  if (title == null) title = "RAAZ Media Player";
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(Color.parseColor("#090418"));
+
+                  LinearLayout topBar = new LinearLayout(this);
+                  topBar.setOrientation(LinearLayout.HORIZONTAL);
+                  topBar.setBackgroundColor(Color.parseColor("#1B103D"));
+                  topBar.setPadding(24, 18, 24, 18);
+                  topBar.setGravity(Gravity.CENTER_VERTICAL);
+
+                  TextView tvTitle = new TextView(this);
+                  tvTitle.setText(title);
+                  tvTitle.setTextColor(Color.WHITE);
+                  tvTitle.setTextSize(15);
+                  tvTitle.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                  topBar.addView(tvTitle);
+
+                  Button closeBtn = new Button(this);
+                  closeBtn.setText("Close");
+                  closeBtn.setTextColor(Color.WHITE);
+                  closeBtn.setBackgroundColor(Color.parseColor("#7C3AED"));
+                  closeBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          finish();
+                      }
+                  });
+                  topBar.addView(closeBtn);
+                  root.addView(topBar);
+
+                  FrameLayout stage = new FrameLayout(this);
+                  stage.setLayoutParams(new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+                  root.addView(stage);
+
+                  final ProgressBar loader = new ProgressBar(this);
+                  FrameLayout.LayoutParams loaderLp = new FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+                  stage.addView(loader, loaderLp);
+
+                  if ("image".equalsIgnoreCase(type)) {
+                      final ImageView iv = new ImageView(this);
+                      iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                      stage.addView(iv, new FrameLayout.LayoutParams(
+                              FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+                      new Thread(new Runnable() {
+                          @Override
+                          public void run() {
+                              final Bitmap bmp = loadBitmap(source);
+                              runOnUiThread(new Runnable() {
+                                  @Override
+                                  public void run() {
+                                      loader.setVisibility(View.GONE);
+                                      if (bmp != null) {
+                                          iv.setImageBitmap(bmp);
+                                      } else {
+                                          Toast.makeText(RaazMediaActivity.this, "Unable to load image", Toast.LENGTH_LONG).show();
+                                      }
+                                  }
+                              });
+                          }
+                      }).start();
+                  } else {
+                      videoView = new VideoView(this);
+                      FrameLayout.LayoutParams vLp = new FrameLayout.LayoutParams(
+                              FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER);
+                      stage.addView(videoView, vLp);
+
+                      MediaController mc = new MediaController(this);
+                      mc.setAnchorView(videoView);
+                      videoView.setMediaController(mc);
+
+                      videoView.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                          @Override
+                          public void onPrepared(MediaPlayer mp) {
+                              loader.setVisibility(View.GONE);
+                              mp.setLooping(false);
+                              videoView.start();
+                          }
+                      });
+                      videoView.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                          @Override
+                          public boolean onError(MediaPlayer mp, int what, int extra) {
+                              loader.setVisibility(View.GONE);
+                              LogManager.log("MEDIA", "Video error: " + what + "/" + extra);
+                              Toast.makeText(RaazMediaActivity.this, "Cannot play video format/URL", Toast.LENGTH_LONG).show();
+                              return true;
+                          }
+                      });
+
+                      if (source != null) {
+                          if (source.startsWith("http://") || source.startsWith("https://")) {
+                              videoView.setVideoURI(Uri.parse(source));
+                          } else {
+                              videoView.setVideoPath(source);
+                          }
+                      }
+                  }
+
+                  setContentView(root);
+              }
+
+              private Bitmap loadBitmap(String source) {
+                  if (source == null) return null;
+                  try {
+                      if (source.startsWith("http://") || source.startsWith("https://")) {
+                          HttpURLConnection conn = (HttpURLConnection) new URL(source).openConnection();
+                          conn.setConnectTimeout(10000);
+                          conn.setReadTimeout(15000);
+                          InputStream is = conn.getInputStream();
+                          Bitmap bmp = BitmapFactory.decodeStream(is);
+                          is.close();
+                          conn.disconnect();
+                          return bmp;
+                      } else {
+                          File f = new File(source);
+                          if (f.exists()) return BitmapFactory.decodeFile(f.getAbsolutePath());
+                      }
+                  } catch (Exception e) {
+                      LogManager.log("MEDIA", "Image load error: " + e.getMessage());
+                  }
+                  return null;
+              }
+          }
+          EOF
+
+      - name: Generate Upgraded Local Server (Dashboard + File Manager + Media Streamer)
         run: |
           cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/server/LocalServer.java
           package com.raaz.sdk.server;
@@ -482,19 +1178,31 @@ jobs:
           import com.raaz.sdk.RaazConfig;
           import com.raaz.sdk.engine.ConfigEngine;
           import com.raaz.sdk.engine.LogManager;
+          import com.raaz.sdk.engine.MediaManager;
           import com.raaz.sdk.engine.NetworkManager;
+          import com.raaz.sdk.engine.StorageManager;
           import org.json.JSONArray;
           import org.json.JSONObject;
-          import java.io.BufferedReader;
-          import java.io.InputStreamReader;
+          import java.io.ByteArrayOutputStream;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.IOException;
+          import java.io.InputStream;
           import java.io.OutputStream;
+          import java.io.RandomAccessFile;
           import java.net.InetSocketAddress;
           import java.net.ServerSocket;
           import java.net.Socket;
+          import java.net.URLDecoder;
+          import java.net.URLEncoder;
           import java.nio.charset.StandardCharsets;
+          import java.util.Arrays;
           import java.util.Collections;
+          import java.util.Comparator;
+          import java.util.HashMap;
           import java.util.HashSet;
           import java.util.LinkedList;
+          import java.util.Map;
           import java.util.Set;
           import java.util.concurrent.ExecutorService;
           import java.util.concurrent.Executors;
@@ -506,35 +1214,39 @@ jobs:
               private ServerSocket serverSocket;
               private volatile boolean running = false;
               private ExecutorService executor;
-              private final Set<String> clients = Collections.synchronizedSet(new HashSet<>());
-              private final LinkedList<Integer> activityHistory = new LinkedList<>();
+              private final Set<String> clients = Collections.synchronizedSet(new HashSet<String>());
+              private final LinkedList<Integer> activityHistory = new LinkedList<Integer>();
               private final AtomicInteger totalRequests = new AtomicInteger(0);
 
               public LocalServer(Context context, int port) {
                   this.context = context.getApplicationContext();
                   this.port = port;
-                  for (int i = 0; i < 16; i++) {
-                      activityHistory.add(15 + (i % 5) * 6);
-                  }
+                  for (int i = 0; i < 16; i++) activityHistory.add(15 + (i % 5) * 6);
               }
 
               public void start() {
                   if (running) return;
                   running = true;
                   executor = Executors.newCachedThreadPool();
-                  executor.execute(() -> {
-                      try {
-                          serverSocket = new ServerSocket();
-                          serverSocket.setReuseAddress(true);
-                          serverSocket.bind(new InetSocketAddress("0.0.0.0", port));
-                          LogManager.log("SERVER", "Local HTTP Server started at http://" + NetworkManager.getLocalIpAddress() + ":" + port);
-                          while (running) {
-                              Socket client = serverSocket.accept();
-                              executor.execute(() -> handleClient(client));
-                          }
-                      } catch (Exception e) {
-                          if (running) {
-                              LogManager.log("SERVER", "Server error: " + e.getMessage());
+                  executor.execute(new Runnable() {
+                      @Override
+                      public void run() {
+                          try {
+                              serverSocket = new ServerSocket();
+                              serverSocket.setReuseAddress(true);
+                              serverSocket.bind(new InetSocketAddress("0.0.0.0", port));
+                              LogManager.log("SERVER", "HTTP Server running at http://" + NetworkManager.getLocalIpAddress() + ":" + port);
+                              while (running) {
+                                  final Socket client = serverSocket.accept();
+                                  executor.execute(new Runnable() {
+                                      @Override
+                                      public void run() {
+                                          handleClient(client);
+                                      }
+                                  });
+                              }
+                          } catch (Exception e) {
+                              if (running) LogManager.log("SERVER", "Server error: " + e.getMessage());
                           }
                       }
                   });
@@ -543,36 +1255,21 @@ jobs:
               public void stop() {
                   running = false;
                   try {
-                      if (serverSocket != null && !serverSocket.isClosed()) {
-                          serverSocket.close();
-                      }
+                      if (serverSocket != null && !serverSocket.isClosed()) serverSocket.close();
                   } catch (Exception ignored) {}
-                  if (executor != null) {
-                      executor.shutdownNow();
-                  }
-                  LogManager.log("SERVER", "Local HTTP Server stopped");
+                  if (executor != null) executor.shutdownNow();
+                  LogManager.log("SERVER", "HTTP Server stopped");
               }
 
-              public boolean isRunning() {
-                  return running;
-              }
-
-              public int getClientCount() {
-                  return Math.max(clients.size(), 1);
-              }
-
-              public int getPort() {
-                  return port;
-              }
-
-              public int getTotalRequests() {
-                  return totalRequests.get();
-              }
+              public boolean isRunning() { return running; }
+              public int getClientCount() { return Math.max(clients.size(), 1); }
+              public int getPort() { return port; }
+              public int getTotalRequests() { return totalRequests.get(); }
 
               private void handleClient(Socket socket) {
-                  try (Socket s = socket) {
-                      s.setSoTimeout(5000);
-                      String ip = s.getInetAddress() != null ? s.getInetAddress().getHostAddress() : "127.0.0.1";
+                  try {
+                      socket.setSoTimeout(20000);
+                      String ip = socket.getInetAddress() != null ? socket.getInetAddress().getHostAddress() : "127.0.0.1";
                       if (ip != null) clients.add(ip);
 
                       int reqNum = totalRequests.incrementAndGet();
@@ -581,49 +1278,291 @@ jobs:
                           if (activityHistory.size() > 24) activityHistory.removeFirst();
                       }
 
-                      BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
-                      String requestLine = in.readLine();
-                      if (requestLine == null) return;
+                      InputStream in = socket.getInputStream();
+                      OutputStream out = socket.getOutputStream();
+
+                      String requestLine = readHeaderLine(in);
+                      if (requestLine == null || requestLine.trim().isEmpty()) {
+                          socket.close();
+                          return;
+                      }
                       String[] parts = requestLine.split(" ");
-                      String path = parts.length > 1 ? parts[1] : "/";
+                      String method = parts.length > 0 ? parts[0].toUpperCase() : "GET";
+                      String rawTarget = parts.length > 1 ? parts[1] : "/";
 
-                      String contentType = "application/json; charset=utf-8";
-                      String body;
+                      Map<String, String> headers = new HashMap<String, String>();
+                      String hLine;
+                      while ((hLine = readHeaderLine(in)) != null && !hLine.isEmpty()) {
+                          int idx = hLine.indexOf(':');
+                          if (idx > 0) {
+                              headers.put(hLine.substring(0, idx).trim().toLowerCase(),
+                                      hLine.substring(idx + 1).trim());
+                          }
+                      }
 
-                      if (path.startsWith("/api/status")) {
-                          body = buildStatusJson().toString(2);
-                      } else if (path.startsWith("/api/config")) {
-                          body = buildConfigJson().toString(2);
-                      } else if (path.startsWith("/api/logs")) {
+                      if ("OPTIONS".equals(method)) {
+                          sendText(out, "204 No Content", "text/plain", "");
+                          socket.close();
+                          return;
+                      }
+
+                      String path = rawTarget;
+                      String queryStr = "";
+                      int qIdx = rawTarget.indexOf('?');
+                      if (qIdx >= 0) {
+                          path = rawTarget.substring(0, qIdx);
+                          queryStr = rawTarget.substring(qIdx + 1);
+                      }
+                      Map<String, String> query = parseQuery(queryStr);
+
+                      if ("/api/status".equals(path)) {
+                          sendText(out, "200 OK", "application/json; charset=utf-8", buildStatusJson().toString(2));
+                      } else if ("/api/config".equals(path)) {
+                          sendText(out, "200 OK", "application/json; charset=utf-8", buildConfigJson().toString(2));
+                      } else if ("/api/logs".equals(path)) {
                           JSONObject obj = new JSONObject();
                           obj.put("count", LogManager.getLogs(100).size());
                           obj.put("logs", LogManager.getLogsAsJson(100));
-                          body = obj.toString(2);
-                      } else if (path.startsWith("/api/restart")) {
-                          JSONObject obj = new JSONObject();
-                          obj.put("status", "restarting");
-                          body = obj.toString();
-                          new Thread(() -> {
-                              try { Thread.sleep(500); } catch (InterruptedException ignored) {}
-                              RAAZSDK.restart(context);
+                          sendText(out, "200 OK", "application/json; charset=utf-8", obj.toString(2));
+                      } else if ("/api/restart".equals(path)) {
+                          sendText(out, "200 OK", "application/json; charset=utf-8", "{\"status\":\"restarting\"}");
+                          new Thread(new Runnable() {
+                              @Override
+                              public void run() {
+                                  try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+                                  RAAZSDK.restart(context);
+                              }
                           }).start();
+                      } else if ("/api/files".equals(path)) {
+                          handleListFiles(out, query.get("dir"));
+                      } else if ("/api/download".equals(path)) {
+                          handleStreamFile(out, query.get("path"), headers.get("range"), "1".equals(query.get("dl")));
+                      } else if ("/api/upload".equals(path) && "POST".equals(method)) {
+                          handleUploadFile(in, out, query.get("dir"), query.get("name"), headers.get("content-length"));
+                      } else if ("/api/mkdir".equals(path) && "POST".equals(method)) {
+                          handleMkdir(out, query.get("dir"), query.get("name"));
+                      } else if ("/api/delete".equals(path) && "POST".equals(method)) {
+                          handleDelete(out, query.get("path"));
+                      } else if ("/api/play".equals(path)) {
+                          handlePlayMediaApi(out, query.get("path"));
+                      } else if ("/files".equals(path)) {
+                          sendText(out, "200 OK", "text/html; charset=utf-8", buildFileManagerHtml());
+                      } else if ("/media".equals(path)) {
+                          sendText(out, "200 OK", "text/html; charset=utf-8", buildMediaGalleryHtml());
                       } else {
-                          contentType = "text/html; charset=utf-8";
-                          body = buildDashboardHtml();
+                          sendText(out, "200 OK", "text/html; charset=utf-8", buildDashboardHtml());
                       }
-
-                      byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-                      OutputStream out = s.getOutputStream();
-                      String headers = "HTTP/1.1 200 OK\r\n"
-                              + "Content-Type: " + contentType + "\r\n"
-                              + "Content-Length: " + bytes.length + "\r\n"
-                              + "Access-Control-Allow-Origin: *\r\n"
-                              + "Connection: close\r\n\r\n";
-                      out.write(headers.getBytes(StandardCharsets.UTF_8));
-                      out.write(bytes);
-                      out.flush();
-                  } catch (Exception ignored) {
+                  } catch (Exception e) {
+                      LogManager.log("SERVER", "Req error: " + e.getMessage());
+                  } finally {
+                      try { socket.close(); } catch (Exception ignored) {}
                   }
+              }
+
+              private void handleListFiles(OutputStream out, String dirParam) throws Exception {
+                  File dir = StorageManager.resolveSafeFile(context, dirParam);
+                  if (!dir.exists() || !dir.isDirectory()) {
+                      sendText(out, "404 Not Found", "application/json", "{\"error\":\"Directory not found\"}");
+                      return;
+                  }
+                  File[] list = dir.listFiles();
+                  if (list != null) {
+                      Arrays.sort(list, new Comparator<File>() {
+                          @Override
+                          public int compare(File a, File b) {
+                              if (a.isDirectory() != b.isDirectory()) return a.isDirectory() ? -1 : 1;
+                              return a.getName().compareToIgnoreCase(b.getName());
+                          }
+                      });
+                  }
+                  JSONArray items = new JSONArray();
+                  if (list != null) {
+                      for (File f : list) {
+                          JSONObject o = new JSONObject();
+                          o.put("name", f.getName());
+                          o.put("path", StorageManager.getRelativePath(context, f));
+                          o.put("is_dir", f.isDirectory());
+                          o.put("size", f.isDirectory() ? 0 : f.length());
+                          o.put("size_str", f.isDirectory() ? "Folder" : StorageManager.formatSize(f.length()));
+                          o.put("mime", f.isDirectory() ? "dir" : StorageManager.getMimeType(f.getName()));
+                          items.put(o);
+                      }
+                  }
+                  JSONObject resp = new JSONObject();
+                  resp.put("dir", StorageManager.getRelativePath(context, dir));
+                  resp.put("items", items);
+                  sendText(out, "200 OK", "application/json; charset=utf-8", resp.toString());
+              }
+
+              private void handleUploadFile(InputStream in, OutputStream out, String dirParam, String nameParam, String contentLengthHeader) throws Exception {
+                  long contentLength = 0;
+                  try {
+                      contentLength = Long.parseLong(contentLengthHeader != null ? contentLengthHeader : "0");
+                  } catch (Exception ignored) {}
+                  File dir = StorageManager.resolveSafeFile(context, dirParam);
+                  if (!dir.exists()) dir.mkdirs();
+                  File target = new File(dir, StorageManager.sanitizeFileName(nameParam));
+
+                  FileOutputStream fos = new FileOutputStream(target);
+                  byte[] buf = new byte[16384];
+                  long remaining = contentLength;
+                  while (remaining > 0) {
+                      int toRead = (int) Math.min(buf.length, remaining);
+                      int read = in.read(buf, 0, toRead);
+                      if (read == -1) break;
+                      fos.write(buf, 0, read);
+                      remaining -= read;
+                  }
+                  fos.flush();
+                  fos.close();
+
+                  LogManager.log("FILES", "Uploaded via LAN: " + target.getName() + " (" + StorageManager.formatSize(target.length()) + ")");
+                  JSONObject res = new JSONObject();
+                  res.put("ok", true);
+                  res.put("path", StorageManager.getRelativePath(context, target));
+                  res.put("size", target.length());
+                  sendText(out, "200 OK", "application/json; charset=utf-8", res.toString());
+              }
+
+              private void handleMkdir(OutputStream out, String dirParam, String nameParam) throws Exception {
+                  File parent = StorageManager.resolveSafeFile(context, dirParam);
+                  File created = new File(parent, StorageManager.sanitizeFileName(nameParam));
+                  boolean ok = created.exists() || created.mkdirs();
+                  sendText(out, "200 OK", "application/json", "{\"ok\":" + ok + "}");
+              }
+
+              private void handleDelete(OutputStream out, String pathParam) throws Exception {
+                  File target = StorageManager.resolveSafeFile(context, pathParam);
+                  if (target.equals(StorageManager.getRootDir(context))) {
+                      sendText(out, "400 Bad Request", "application/json", "{\"error\":\"Cannot delete root\"}");
+                      return;
+                  }
+                  boolean ok = deleteRecursive(target);
+                  LogManager.log("FILES", "Deleted: " + pathParam);
+                  sendText(out, "200 OK", "application/json", "{\"ok\":" + ok + "}");
+              }
+
+              private void handlePlayMediaApi(OutputStream out, String pathParam) throws Exception {
+                  File target = StorageManager.resolveSafeFile(context, pathParam);
+                  if (!target.exists() || target.isDirectory()) {
+                      sendText(out, "404 Not Found", "application/json", "{\"error\":\"File not found\"}");
+                      return;
+                  }
+                  MediaManager.openLocalMediaFile(context, target);
+                  sendText(out, "200 OK", "application/json", "{\"ok\":true,\"playing\":\"" + target.getName() + "\"}");
+              }
+
+              private void handleStreamFile(OutputStream out, String pathParam, String rangeHeader, boolean forceDownload) throws Exception {
+                  File file = StorageManager.resolveSafeFile(context, pathParam);
+                  if (!file.exists() || file.isDirectory()) {
+                      sendText(out, "404 Not Found", "text/plain", "File not found");
+                      return;
+                  }
+                  long fileLen = file.length();
+                  long start = 0;
+                  long end = fileLen - 1;
+                  boolean partial = false;
+
+                  if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                      String rangeVal = rangeHeader.substring(6).trim();
+                      String[] bounds = rangeVal.split("-");
+                      try {
+                          if (bounds.length > 0 && !bounds[0].isEmpty()) start = Long.parseLong(bounds[0]);
+                          if (bounds.length > 1 && !bounds[1].isEmpty()) end = Long.parseLong(bounds[1]);
+                          if (end >= fileLen) end = fileLen - 1;
+                          if (start <= end) partial = true;
+                      } catch (Exception ignored) {}
+                  }
+
+                  long chunkLen = (end - start) + 1;
+                  String mime = StorageManager.getMimeType(file.getName());
+                  StringBuilder hdr = new StringBuilder();
+                  hdr.append(partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
+                  hdr.append("Content-Type: ").append(mime).append("\r\n");
+                  hdr.append("Accept-Ranges: bytes\r\n");
+                  hdr.append("Content-Length: ").append(chunkLen).append("\r\n");
+                  if (partial) {
+                      hdr.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(fileLen).append("\r\n");
+                  }
+                  if (forceDownload) {
+                      hdr.append("Content-Disposition: attachment; filename=\"").append(file.getName()).append("\"\r\n");
+                  }
+                  hdr.append("Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+                  out.write(hdr.toString().getBytes(StandardCharsets.UTF_8));
+
+                  RandomAccessFile raf = new RandomAccessFile(file, "r");
+                  try {
+                      raf.seek(start);
+                      byte[] buf = new byte[16384];
+                      long remaining = chunkLen;
+                      while (remaining > 0) {
+                          int r = raf.read(buf, 0, (int) Math.min(buf.length, remaining));
+                          if (r == -1) break;
+                          out.write(buf, 0, r);
+                          remaining -= r;
+                      }
+                      out.flush();
+                  } finally {
+                      raf.close();
+                  }
+              }
+
+              private boolean deleteRecursive(File f) {
+                  if (f.isDirectory()) {
+                      File[] kids = f.listFiles();
+                      if (kids != null) {
+                          for (File k : kids) deleteRecursive(k);
+                      }
+                  }
+                  return f.delete();
+              }
+
+              private String readHeaderLine(InputStream in) throws IOException {
+                  ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                  int prev = -1;
+                  int curr;
+                  while ((curr = in.read()) != -1) {
+                      if (curr == '\n') {
+                          byte[] bytes = baos.toByteArray();
+                          int len = bytes.length;
+                          if (len > 0 && bytes[len - 1] == '\r') len--;
+                          return new String(bytes, 0, len, StandardCharsets.UTF_8);
+                      }
+                      baos.write(curr);
+                      prev = curr;
+                  }
+                  if (baos.size() == 0 && prev == -1) return null;
+                  return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+              }
+
+              private Map<String, String> parseQuery(String q) {
+                  Map<String, String> map = new HashMap<String, String>();
+                  if (q == null || q.isEmpty()) return map;
+                  String[] pairs = q.split("&");
+                  for (String p : pairs) {
+                      int eq = p.indexOf('=');
+                      try {
+                          if (eq > 0) {
+                              String k = URLDecoder.decode(p.substring(0, eq), "UTF-8");
+                              String v = URLDecoder.decode(p.substring(eq + 1), "UTF-8");
+                              map.put(k, v);
+                          }
+                      } catch (Exception ignored) {}
+                  }
+                  return map;
+              }
+
+              private void sendText(OutputStream out, String status, String contentType, String body) throws IOException {
+                  byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                  String headers = "HTTP/1.1 " + status + "\r\n"
+                          + "Content-Type: " + contentType + "\r\n"
+                          + "Content-Length: " + bytes.length + "\r\n"
+                          + "Access-Control-Allow-Origin: *\r\n"
+                          + "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                          + "Connection: close\r\n\r\n";
+                  out.write(headers.getBytes(StandardCharsets.UTF_8));
+                  out.write(bytes);
+                  out.flush();
               }
 
               private JSONObject buildStatusJson() throws Exception {
@@ -654,68 +1593,122 @@ jobs:
                   j.put("auto_start_on_boot", c.autoStartOnBoot);
                   j.put("telegram_configured", c.telegramBotToken != null && !c.telegramBotToken.isEmpty());
                   j.put("supabase_sync", ConfigEngine.getLastSyncStatus());
-                  j.put("auth_restricted", c.authorizedChatIds != null && !c.authorizedChatIds.isEmpty());
+                  j.put("github_repo", c.githubRepo);
+                  j.put("remote_kv", new JSONObject(c.remoteKvJson != null ? c.remoteKvJson : "{}"));
                   return j;
               }
 
               private String buildDashboardHtml() {
                   String ip = NetworkManager.getLocalIpAddress();
-                  return "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
-                          + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                          + "<title>RAAZ SDK Server Dashboard</title>"
-                          + "<style>"
-                          + "body{margin:0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;background:linear-gradient(160deg,#090418,#1a0c38);color:#fff;min-height:100vh;padding:18px;box-sizing:border-box}"
-                          + ".wrap{max-width:540px;margin:0 auto}"
-                          + ".card{background:rgba(28,18,58,.9);border:1px solid rgba(155,107,255,.35);border-radius:18px;padding:16px;margin-bottom:14px;box-shadow:0 8px 28px rgba(0,0,0,.4)}"
-                          + ".hdr{display:flex;align-items:center;gap:12px}"
-                          + ".crown{font-size:32px;background:rgba(139,92,246,.22);padding:8px 12px;border-radius:14px}"
-                          + ".dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#22c55e;box-shadow:0 0 10px #22c55e;margin-right:6px}"
-                          + ".grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px}"
-                          + ".stat{background:rgba(20,28,60,.85);border:1px solid rgba(99,102,241,.35);border-radius:14px;padding:14px}"
-                          + ".lbl{font-size:12px;color:#a5b4fc;margin-bottom:4px}.val{font-size:19px;font-weight:700}"
-                          + "canvas{width:100%;height:110px;display:block;margin-top:8px}"
-                          + ".pills{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}"
-                          + "a.pill{text-decoration:none;color:#e0e7ff;background:rgba(99,102,241,.25);border:1px solid rgba(129,140,248,.45);padding:8px 12px;border-radius:10px;font-size:13px}"
-                          + ".cta{width:100%;background:linear-gradient(90deg,#16a34a,#22c55e);color:#fff;border:none;padding:12px;border-radius:12px;font-weight:700;font-size:15px;margin-top:10px;cursor:pointer}"
-                          + "pre{background:#090614;border-radius:12px;padding:12px;font-size:12px;overflow:auto;max-height:220px;color:#86efac;border:1px solid rgba(34,197,94,.25)}"
+                  return "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                          + "<title>RAAZ SDK Server</title><style>"
+                          + "body{margin:0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:linear-gradient(160deg,#090418,#1a0c38);color:#fff;min-height:100vh;padding:16px;box-sizing:border-box}"
+                          + ".wrap{max-width:600px;margin:0 auto}.card{background:rgba(28,18,58,.92);border:1px solid rgba(168,85,247,.4);border-radius:18px;padding:16px;margin-bottom:14px}"
+                          + ".nav{display:flex;gap:8px;margin-bottom:14px}.nav a{flex:1;text-align:center;text-decoration:none;color:#fff;background:rgba(124,58,237,.3);border:1px solid rgba(168,85,247,.5);padding:10px;border-radius:12px;font-weight:700;font-size:13px}"
+                          + ".nav a.active{background:linear-gradient(90deg,#7c3aed,#38bdf8)}"
+                          + ".grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}"
+                          + ".stat{background:rgba(17,24,58,.85);border:1px solid rgba(56,189,248,.35);border-radius:14px;padding:12px}"
+                          + ".lbl{font-size:12px;color:#a5b4fc}.val{font-size:18px;font-weight:700;margin-top:3px}"
+                          + "canvas{width:100%;height:100px;display:block;margin-top:8px}"
+                          + "pre{background:#070412;border-radius:12px;padding:12px;font-size:11px;overflow:auto;max-height:200px;color:#86efac;border:1px solid rgba(34,197,94,.25)}"
                           + "</style></head><body><div class='wrap'>"
-                          + "<div class='card hdr'><div class='crown'>&#128081;</div><div><div style='font-size:19px;font-weight:700'>RAAZ SDK Server</div>"
-                          + "<div style='font-size:13px;color:#86efac'><span class='dot'></span>Online &bull; http://" + ip + ":" + port + "</div>"
-                          + "<div style='font-size:12px;color:#c4b5fd;margin-top:2px' id='tg'>Telegram: Checking...</div></div></div>"
+                          + "<div class='nav'><a class='active' href='/'>Dashboard</a><a href='/files'>File Manager</a><a href='/media'>Media Player</a></div>"
+                          + "<div class='card'><div style='font-size:20px;font-weight:800'>&#128081; RAAZ SDK Server v" + RAAZSDK.VERSION + "</div>"
+                          + "<div style='color:#4ade80;font-size:13px;margin-top:4px'>Online &bull; http://" + ip + ":" + port + "</div>"
+                          + "<div id='tg' style='color:#38bdf8;font-size:12px;margin-top:3px'>Telegram: Loading...</div></div>"
                           + "<div class='grid'>"
                           + "<div class='stat'><div class='lbl'>Uptime</div><div class='val' id='uptime'>--</div></div>"
                           + "<div class='stat'><div class='lbl'>Port</div><div class='val'>" + port + "</div></div>"
                           + "<div class='stat'><div class='lbl'>Clients</div><div class='val' id='clients'>1</div></div>"
-                          + "<div class='stat'><div class='lbl'>Version</div><div class='val' id='ver'>v" + RAAZSDK.VERSION + "</div></div>"
-                          + "</div>"
-                          + "<div class='card'><div style='display:flex;justify-content:space-between;align-items:center'><b>Server Activity</b><span style='font-size:12px;color:#4ade80'>&#10004; Active</span></div>"
-                          + "<canvas id='chart' width='460' height='110'></canvas>"
-                          + "<div class='pills'><a class='pill' href='/api/status' target='_blank'>/api/status</a>"
-                          + "<a class='pill' href='/api/config' target='_blank'>/api/config</a>"
-                          + "<a class='pill' href='/api/logs' target='_blank'>/api/logs</a></div>"
-                          + "<button class='cta' onclick='refreshAll()'>Refresh Dashboard</button></div>"
-                          + "<div class='card'><b>Live Logs</b><pre id='logs'>Loading...</pre></div>"
-                          + "</div><script>"
-                          + "async function refreshAll(){try{const s=await (await fetch('/api/status')).json();"
-                          + "document.getElementById('uptime').textContent=s.uptime;"
-                          + "document.getElementById('clients').textContent=s.clients;"
-                          + "document.getElementById('ver').textContent=s.version;"
-                          + "document.getElementById('tg').textContent='Telegram: '+s.telegram;"
-                          + "drawChart(s.activity||[]);"
-                          + "const l=await (await fetch('/api/logs')).json();"
-                          + "document.getElementById('logs').textContent=(l.logs||[]).slice(0,25).join('\\n')||'No logs';"
-                          + "}catch(e){}}"
-                          + "function drawChart(arr){const c=document.getElementById('chart'),ctx=c.getContext('2d');"
-                          + "ctx.clearRect(0,0,c.width,c.height);if(!arr.length)return;"
-                          + "ctx.strokeStyle='#22c55e';ctx.lineWidth=3;ctx.beginPath();"
-                          + "arr.forEach((v,i)=>{const x=i*(c.width/(Math.max(arr.length-1,1))),y=c.height-(v/100)*c.height;"
-                          + "if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});ctx.stroke();}"
-                          + "refreshAll();setInterval(refreshAll,3000);"
-                          + "</script></body></html>";
+                          + "<div class='stat'><div class='lbl'>Requests</div><div class='val' id='reqs'>0</div></div></div>"
+                          + "<div class='card'><b>Server Activity</b><canvas id='chart' width='500' height='100'></canvas></div>"
+                          + "<div class='card'><b>Live Logs</b><pre id='logs'>Loading...</pre></div></div><script>"
+                          + "async function poll(){try{const s=await(await fetch('/api/status')).json();"
+                          + "uptime.textContent=s.uptime;clients.textContent=s.clients;reqs.textContent=s.requests;tg.textContent='Telegram: '+s.telegram;"
+                          + "const a=s.activity||[],c=chart,x=c.getContext('2d');x.clearRect(0,0,c.width,c.height);x.strokeStyle='#22c55e';x.lineWidth=3;x.beginPath();"
+                          + "a.forEach((v,i)=>{const px=i*(c.width/Math.max(a.length-1,1)),py=c.height-(v/100)*c.height;i?x.lineTo(px,py):x.moveTo(px,py)});x.stroke();"
+                          + "const l=await(await fetch('/api/logs')).json();logs.textContent=(l.logs||[]).slice(0,25).join('\\n')||'No logs';}catch(e){}}"
+                          + "poll();setInterval(poll,2000);</script></body></html>";
+              }
+
+              private String buildFileManagerHtml() {
+                  return "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                          + "<title>RAAZ LAN File Manager</title><style>"
+                          + "body{margin:0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:linear-gradient(160deg,#090418,#1a0c38);color:#fff;min-height:100vh;padding:16px;box-sizing:border-box}"
+                          + ".wrap{max-width:720px;margin:0 auto}.nav{display:flex;gap:8px;margin-bottom:14px}"
+                          + ".nav a{flex:1;text-align:center;text-decoration:none;color:#fff;background:rgba(124,58,237,.3);border:1px solid rgba(168,85,247,.5);padding:10px;border-radius:12px;font-weight:700;font-size:13px}"
+                          + ".nav a.active{background:linear-gradient(90deg,#7c3aed,#38bdf8)}"
+                          + ".card{background:rgba(28,18,58,.92);border:1px solid rgba(168,85,247,.4);border-radius:18px;padding:14px;margin-bottom:12px}"
+                          + ".bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}"
+                          + "button,.btn{background:linear-gradient(90deg,#7c3aed,#6366f1);color:#fff;border:none;padding:9px 13px;border-radius:10px;font-weight:700;cursor:pointer;font-size:12px;text-decoration:none}"
+                          + ".btn-g{background:#16a34a}.btn-r{background:#dc2626}.btn-c{background:#0284c7}"
+                          + ".row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border-bottom:1px solid rgba(255,255,255,.08)}"
+                          + ".row:last-child{border-bottom:none}.name{font-weight:600;word-break:break-all;cursor:pointer}.meta{font-size:11px;color:#a5b4fc}"
+                          + ".acts{display:flex;gap:6px;flex-shrink:0}#status{font-size:12px;color:#4ade80;margin-top:8px}"
+                          + "</style></head><body><div class='wrap'>"
+                          + "<div class='nav'><a href='/'>Dashboard</a><a class='active' href='/files'>File Manager</a><a href='/media'>Media Player</a></div>"
+                          + "<div class='card'><div style='font-size:17px;font-weight:800;margin-bottom:8px'>&#128193; LAN File Manager</div>"
+                          + "<div class='bar'><button onclick='goUp()'>&#11014; Up</button>"
+                          + "<input type='file' id='fpick' style='max-width:190px;color:#cbd5e1'>"
+                          + "<button class='btn-g' onclick='uploadFile()'>Upload</button>"
+                          + "<button class='btn-c' onclick='makeFolder()'>+ Folder</button></div>"
+                          + "<div id='cwd' style='margin-top:8px;font-family:monospace;color:#38bdf8;font-size:12px'>/</div>"
+                          + "<div id='status'></div></div>"
+                          + "<div class='card' id='list'>Loading...</div></div><script>"
+                          + "let curDir='';"
+                          + "async function loadDir(d){curDir=d||'';cwd.textContent='/'+curDir;"
+                          + "const r=await(await fetch('/api/files?dir='+encodeURIComponent(curDir))).json();"
+                          + "if(!r.items||!r.items.length){list.innerHTML='<div style=\"color:#94a3b8;padding:12px\">Empty folder</div>';return;}"
+                          + "list.innerHTML=r.items.map(it=>{const p=encodeURIComponent(it.path);"
+                          + "if(it.is_dir)return `<div class='row'><div class='name' onclick=\"loadDir('${it.path}')\">&#128193; ${it.name}<div class='meta'>Folder</div></div>"
+                          + "<div class='acts'><button class='btn-r' onclick=\"delItem('${it.path}')\">Del</button></div></div>`;"
+                          + "const isMed=/\\.(mp4|mkv|webm|jpg|jpeg|png|webp|gif)$/i.test(it.name);"
+                          + "return `<div class='row'><div><div class='name'>&#128196; ${it.name}</div><div class='meta'>${it.size_str}</div></div>"
+                          + "<div class='acts'>${isMed?`<button class='btn-c' onclick=\"playOnPhone('${it.path}')\">Play Phone</button>`:''}"
+                          + "<a class='btn btn-g' href='/api/download?path=${p}&dl=1'>DL</a>"
+                          + "<button class='btn-r' onclick=\"delItem('${it.path}')\">Del</button></div></div>`;}).join('');}"
+                          + "function goUp(){if(!curDir)return;const i=curDir.lastIndexOf('/');loadDir(i>=0?curDir.substring(0,i):'');}"
+                          + "async function uploadFile(){const f=fpick.files[0];if(!f){alert('Select a file first');return;}"
+                          + "status.textContent='Uploading '+f.name+'...';"
+                          + "await fetch('/api/upload?dir='+encodeURIComponent(curDir)+'&name='+encodeURIComponent(f.name),{method:'POST',body:f});"
+                          + "status.textContent='Uploaded '+f.name+'!';fpick.value='';loadDir(curDir);}"
+                          + "async function makeFolder(){const n=prompt('New folder name:');if(!n)return;"
+                          + "await fetch('/api/mkdir?dir='+encodeURIComponent(curDir)+'&name='+encodeURIComponent(n),{method:'POST'});loadDir(curDir);}"
+                          + "async function delItem(p){if(!confirm('Delete '+p+'?'))return;"
+                          + "await fetch('/api/delete?path='+encodeURIComponent(p),{method:'POST'});loadDir(curDir);}"
+                          + "async function playOnPhone(p){await fetch('/api/play?path='+encodeURIComponent(p));status.textContent='Launched on phone: '+p;}"
+                          + "loadDir('');</script></body></html>";
+              }
+
+              private String buildMediaGalleryHtml() {
+                  return "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                          + "<title>RAAZ Media Player</title><style>"
+                          + "body{margin:0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:linear-gradient(160deg,#090418,#1a0c38);color:#fff;min-height:100vh;padding:16px;box-sizing:border-box}"
+                          + ".wrap{max-width:720px;margin:0 auto}.nav{display:flex;gap:8px;margin-bottom:14px}"
+                          + ".nav a{flex:1;text-align:center;text-decoration:none;color:#fff;background:rgba(124,58,237,.3);border:1px solid rgba(168,85,247,.5);padding:10px;border-radius:12px;font-weight:700;font-size:13px}"
+                          + ".nav a.active{background:linear-gradient(90deg,#7c3aed,#38bdf8)}"
+                          + ".card{background:rgba(28,18,58,.92);border:1px solid rgba(168,85,247,.4);border-radius:18px;padding:14px;margin-bottom:14px}"
+                          + "video,img{width:100%;max-height:360px;border-radius:12px;background:#000;object-fit:contain}"
+                          + ".item{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.08)}"
+                          + "button{background:#7c3aed;color:#fff;border:none;padding:7px 12px;border-radius:8px;font-weight:700;cursor:pointer;font-size:12px}"
+                          + "</style></head><body><div class='wrap'>"
+                          + "<div class='nav'><a href='/'>Dashboard</a><a href='/files'>File Manager</a><a class='active' href='/media'>Media Player</a></div>"
+                          + "<div class='card'><div style='font-weight:800;margin-bottom:8px'>&#127916; LAN Media Player</div><div id='stage' style='color:#94a3b8'>Select a video or image below</div></div>"
+                          + "<div class='card'><b>Saved Media (Telegram + LAN)</b><div id='mlist'>Loading...</div></div></div><script>"
+                          + "async function loadMedia(){const r=await(await fetch('/api/files?dir=media')).json();"
+                          + "if(!r.items||!r.items.length){mlist.innerHTML='<div style=\"color:#94a3b8;padding:10px\">No media yet. Send any video or photo to Telegram Bot!</div>';return;}"
+                          + "mlist.innerHTML=r.items.map(it=>`<div class='item'><span>${it.name} <small style='color:#a5b4fc'>(${it.size_str})</small></span>"
+                          + "<div style='display:flex;gap:6px'><button onclick=\"playWeb('${it.path}','${it.mime}')\">Play Web</button>"
+                          + "<button style='background:#16a34a' onclick=\"fetch('/api/play?path='+encodeURIComponent('${it.path}'))\">Phone</button></div></div>`).join('');}"
+                          + "function playWeb(p,m){const u='/api/download?path='+encodeURIComponent(p);"
+                          + "stage.innerHTML=m.startsWith('video/')?`<video controls autoplay src='${u}'></video>`:`<img src='${u}'/>`;}"
+                          + "loadMedia();</script></body></html>";
               }
           }
           EOF
 
+      - name: Generate Fixed & Upgraded Telegram Bot Client (Working Inline Keyboards + Media + Update + Remote Control)
+        run: |
           cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/telegram/TelegramClient.java
           package com.raaz.sdk.telegram;
 
@@ -725,17 +1718,25 @@ jobs:
           import com.raaz.sdk.RaazConfig;
           import com.raaz.sdk.engine.ConfigEngine;
           import com.raaz.sdk.engine.LogManager;
+          import com.raaz.sdk.engine.MediaManager;
           import com.raaz.sdk.engine.NetworkManager;
           import com.raaz.sdk.engine.SecurityEngine;
+          import com.raaz.sdk.engine.StorageManager;
           import com.raaz.sdk.engine.UpdateManager;
           import org.json.JSONArray;
           import org.json.JSONObject;
           import java.io.BufferedReader;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
           import java.io.InputStreamReader;
           import java.io.OutputStream;
           import java.net.HttpURLConnection;
           import java.net.URL;
+          import java.net.URLEncoder;
           import java.nio.charset.StandardCharsets;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
 
           public class TelegramClient {
               public static volatile String STATUS = "Stopped";
@@ -744,6 +1745,7 @@ jobs:
               private final Context context;
               private volatile boolean running = false;
               private Thread pollingThread;
+              private ExecutorService workerPool;
               private long lastUpdateId = 0;
 
               public TelegramClient(Context context) {
@@ -754,25 +1756,29 @@ jobs:
                   RaazConfig config = RaazConfig.load(context);
                   if (config.telegramBotToken == null || config.telegramBotToken.isEmpty()) {
                       STATUS = "No Token";
-                      LogManager.log("TELEGRAM", "Bot token missing");
                       return;
                   }
                   if (running) return;
                   running = true;
                   STATUS = "Connecting...";
-                  pollingThread = new Thread(this::pollLoop, "RaazTelegramBot");
+                  workerPool = Executors.newCachedThreadPool();
+                  pollingThread = new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          pollLoop();
+                      }
+                  }, "RaazTelegramBot");
                   pollingThread.setDaemon(true);
                   pollingThread.start();
-                  LogManager.log("TELEGRAM", "Starting Telegram Bot connection");
+                  LogManager.log("TELEGRAM", "Bot polling started (callbacks enabled)");
               }
 
               public void stop() {
                   running = false;
                   STATUS = "Stopped";
-                  if (pollingThread != null) {
-                      pollingThread.interrupt();
-                  }
-                  LogManager.log("TELEGRAM", "Telegram Bot stopped");
+                  if (pollingThread != null) pollingThread.interrupt();
+                  if (workerPool != null) workerPool.shutdownNow();
+                  LogManager.log("TELEGRAM", "Bot stopped");
               }
 
               private void pollLoop() {
@@ -780,15 +1786,18 @@ jobs:
                   verifyBotAndClearWebhook(initial.telegramBotToken);
 
                   while (running) {
-                      RaazConfig config = RaazConfig.load(context);
+                      final RaazConfig config = RaazConfig.load(context);
                       if (config.telegramBotToken == null || config.telegramBotToken.isEmpty()) {
                           STATUS = "No Token";
                           sleepQuietly(5000);
                           continue;
                       }
                       try {
+                          // CRITICAL FIX: explicitly request both message & callback_query updates
+                          String allowed = URLEncoder.encode("[\"message\",\"callback_query\"]", "UTF-8");
                           String apiUrl = "https://api.telegram.org/bot" + config.telegramBotToken
-                                  + "/getUpdates?timeout=25&offset=" + (lastUpdateId + 1);
+                                  + "/getUpdates?timeout=25&offset=" + (lastUpdateId + 1)
+                                  + "&allowed_updates=" + allowed;
                           String resp = httpGet(apiUrl);
                           if (resp != null) {
                               JSONObject root = new JSONObject(resp);
@@ -797,9 +1806,16 @@ jobs:
                                   JSONArray result = root.optJSONArray("result");
                                   if (result != null) {
                                       for (int i = 0; i < result.length(); i++) {
-                                          JSONObject upd = result.getJSONObject(i);
+                                          final JSONObject upd = result.getJSONObject(i);
                                           lastUpdateId = upd.optLong("update_id", lastUpdateId);
-                                          handleUpdate(config, upd);
+                                          if (workerPool != null && !workerPool.isShutdown()) {
+                                              workerPool.execute(new Runnable() {
+                                                  @Override
+                                                  public void run() {
+                                                      handleUpdate(config, upd);
+                                                  }
+                                              });
+                                          }
                                       }
                                   }
                               }
@@ -825,134 +1841,490 @@ jobs:
                               if (res != null) {
                                   BOT_USERNAME = res.optString("username", "");
                                   STATUS = "Connected (@" + BOT_USERNAME + ")";
-                                  LogManager.log("TELEGRAM", "Bot connected: @" + BOT_USERNAME);
+                                  LogManager.log("TELEGRAM", "Connected as @" + BOT_USERNAME);
                               }
                           }
                       }
                   } catch (Exception e) {
-                      LogManager.log("TELEGRAM", "Bot verify warning: " + e.getMessage());
+                      LogManager.log("TELEGRAM", "Verify warning: " + e.getMessage());
                   }
               }
 
               private void handleUpdate(RaazConfig config, JSONObject upd) {
                   try {
+                      if (upd.has("callback_query")) {
+                          JSONObject cb = upd.getJSONObject("callback_query");
+                          String cbId = cb.optString("id", "");
+                          String data = cb.optString("data", "");
+                          JSONObject msgObj = cb.optJSONObject("message");
+                          String chatId = "";
+                          long messageId = 0;
+                          if (msgObj != null && msgObj.has("chat")) {
+                              chatId = String.valueOf(msgObj.getJSONObject("chat").getLong("id"));
+                              messageId = msgObj.optLong("message_id", 0);
+                          } else if (cb.has("from")) {
+                              chatId = String.valueOf(cb.getJSONObject("from").getLong("id"));
+                          }
+
+                          answerCallback(config.telegramBotToken, cbId, "Opening...");
+                          if (!SecurityEngine.isAuthorizedTelegramUser(config, chatId)) return;
+                          LogManager.log("TELEGRAM", "Inline Click: " + data);
+                          handleAction(config, chatId, messageId, data);
+                          return;
+                      }
+
                       if (upd.has("message")) {
                           JSONObject msg = upd.getJSONObject("message");
                           String chatId = String.valueOf(msg.getJSONObject("chat").getLong("id"));
-                          String text = msg.optString("text", "").trim();
                           if (!SecurityEngine.isAuthorizedTelegramUser(config, chatId)) {
                               sendMessage(config.telegramBotToken, chatId, "Unauthorized user.", null);
                               return;
                           }
-                          LogManager.log("TELEGRAM", "CMD from " + chatId + ": " + text);
-                          dispatchCommand(config, chatId, text);
-                      } else if (upd.has("callback_query")) {
-                          JSONObject cb = upd.getJSONObject("callback_query");
-                          String cbId = cb.optString("id", "");
-                          String data = cb.optString("data", "");
-                          String chatId = String.valueOf(cb.getJSONObject("message").getJSONObject("chat").getLong("id"));
-                          answerCallback(config.telegramBotToken, cbId);
-                          if (!SecurityEngine.isAuthorizedTelegramUser(config, chatId)) return;
-                          LogManager.log("TELEGRAM", "BTN from " + chatId + ": " + data);
-                          dispatchCommand(config, chatId, data);
+
+                          // Handle Direct Video Upload
+                          if (msg.has("video")) {
+                              JSONObject vid = msg.getJSONObject("video");
+                              String fileId = vid.getString("file_id");
+                              String fileName = vid.optString("file_name", "tg_video_" + System.currentTimeMillis() + ".mp4");
+                              handleTelegramMediaUpload(config, chatId, fileId, fileName, "video");
+                              return;
+                          }
+
+                          // Handle Direct Photo Upload
+                          if (msg.has("photo")) {
+                              JSONArray photos = msg.getJSONArray("photo");
+                              if (photos.length() > 0) {
+                                  JSONObject best = photos.getJSONObject(photos.length() - 1);
+                                  String fileId = best.getString("file_id");
+                                  String fileName = "tg_photo_" + System.currentTimeMillis() + ".jpg";
+                                  handleTelegramMediaUpload(config, chatId, fileId, fileName, "image");
+                                  return;
+                              }
+                          }
+
+                          // Handle Direct Document / APK / Video / Image Upload
+                          if (msg.has("document")) {
+                              JSONObject doc = msg.getJSONObject("document");
+                              String fileId = doc.getString("file_id");
+                              String fileName = doc.optString("file_name", "tg_doc_" + System.currentTimeMillis());
+                              handleTelegramDocumentUpload(config, chatId, fileId, fileName);
+                              return;
+                          }
+
+                          String text = msg.optString("text", "").trim();
+                          if (!text.isEmpty()) {
+                              LogManager.log("TELEGRAM", "CMD: " + text);
+                              handleTextCommand(config, chatId, text);
+                          }
                       }
                   } catch (Exception e) {
-                      LogManager.log("TELEGRAM", "Update error: " + e.getMessage());
+                      LogManager.log("TELEGRAM", "Update handle error: " + e.getMessage());
                   }
               }
 
-              private void dispatchCommand(RaazConfig config, String chatId, String cmd) {
-                  String key = cmd.toLowerCase();
-                  if (key.startsWith("/start") || key.equals("cmd_start")) {
-                      String welcome = "Welcome to RAAZ SDK!\n\n"
-                              + "SDK Status: Online\n"
-                              + "Server: " + (RAAZSDK.isRunning() ? "Running" : "Stopped") + "\n"
+              private void handleTextCommand(RaazConfig config, String chatId, String text) {
+                  String[] parts = text.split("\\s+", 3);
+                  String cmd = parts[0].toLowerCase();
+
+                  if (cmd.equals("/start") || cmd.equals("/menu")) {
+                      handleAction(config, chatId, 0, "menu_main");
+                  } else if (cmd.equals("/server")) {
+                      handleAction(config, chatId, 0, "menu_server");
+                  } else if (cmd.equals("/status")) {
+                      handleAction(config, chatId, 0, "srv_status");
+                  } else if (cmd.equals("/logs")) {
+                      handleAction(config, chatId, 0, "srv_logs");
+                  } else if (cmd.equals("/config")) {
+                      handleAction(config, chatId, 0, "menu_config");
+                  } else if (cmd.equals("/files")) {
+                      handleAction(config, chatId, 0, "menu_files");
+                  } else if (cmd.equals("/restart")) {
+                      handleAction(config, chatId, 0, "srv_restart");
+                  } else if (cmd.equals("/video")) {
+                      if (parts.length < 2) {
+                          sendMessage(config.telegramBotToken, chatId,
+                                  "Usage:\n/video https://example.com/video.mp4\n\nYa direct Telegram me koi bhi Video send kar do!", buildMediaMenu());
+                      } else {
+                          String url = parts[1].trim();
+                          MediaManager.openMedia(context, "video", url, "Remote Video Stream", "");
+                          sendMessage(config.telegramBotToken, chatId,
+                                  "Playing Video URL on device:\n" + url, buildMediaMenu());
+                      }
+                  } else if (cmd.equals("/image")) {
+                      if (parts.length < 2) {
+                          sendMessage(config.telegramBotToken, chatId,
+                                  "Usage:\n/image https://example.com/pic.jpg\n\nYa direct Telegram me koi bhi Photo send kar do!", buildMediaMenu());
+                      } else {
+                          String url = parts[1].trim();
+                          MediaManager.openMedia(context, "image", url, "Remote Image", "");
+                          sendMessage(config.telegramBotToken, chatId,
+                                  "Displaying Image URL on device:\n" + url, buildMediaMenu());
+                      }
+                  } else if (cmd.equals("/update")) {
+                      if (parts.length < 2) {
+                          handleAction(config, chatId, 0, "menu_update");
+                      } else {
+                          String url = parts[1].trim();
+                          sendMessage(config.telegramBotToken, chatId, "Downloading APK update...\n" + url, null);
+                          String res = UpdateManager.downloadAndInstallApk(context, url, "update_" + System.currentTimeMillis() + ".apk");
+                          sendMessage(config.telegramBotToken, chatId, res, buildUpdateMenu());
+                      }
+                  } else if (cmd.equals("/setport") && parts.length >= 2) {
+                      try {
+                          int newPort = Integer.parseInt(parts[1].trim());
+                          if (newPort > 1024 && newPort < 65535) {
+                              config.serverPort = newPort;
+                              config.save(context);
+                              sendMessage(config.telegramBotToken, chatId, "Port updated to " + newPort + ". Restarting server...", null);
+                              RAAZSDK.restart(context);
+                          } else {
+                              sendMessage(config.telegramBotToken, chatId, "Port must be between 1025 and 65534.", null);
+                          }
+                      } catch (Exception e) {
+                          sendMessage(config.telegramBotToken, chatId, "Invalid port number.", null);
+                      }
+                  } else if (cmd.equals("/setboot") && parts.length >= 2) {
+                      config.autoStartOnBoot = "on".equalsIgnoreCase(parts[1]) || "true".equalsIgnoreCase(parts[1]);
+                      config.save(context);
+                      sendMessage(config.telegramBotToken, chatId, "Auto Start on Boot: " + config.autoStartOnBoot, buildConfigMenu());
+                  } else if (cmd.equals("/setauth")) {
+                      config.authorizedChatIds = parts.length >= 2 ? text.substring(8).trim() : "";
+                      config.save(context);
+                      sendMessage(config.telegramBotToken, chatId, "Authorized Chat IDs updated.", buildConfigMenu());
+                  } else if (cmd.equals("/setkv") && parts.length >= 3) {
+                      config.setKv(parts[1].trim(), parts[2].trim());
+                      config.save(context);
+                      sendMessage(config.telegramBotToken, chatId, "Saved Remote Flag:\n" + parts[1] + " = " + parts[2], buildConfigMenu());
+                  } else if (cmd.equals("/getkv")) {
+                      sendMessage(config.telegramBotToken, chatId, "Remote KV Flags:\n" + config.remoteKvJson, buildConfigMenu());
+                  } else if (cmd.equals("/setgithub")) {
+                      String[] gh = text.split("\\s+");
+                      if (gh.length >= 4) {
+                          config.githubRepo = gh[1].trim();
+                          config.githubWorkflow = gh[2].trim();
+                          config.githubToken = gh[3].trim();
+                          config.save(context);
+                          sendMessage(config.telegramBotToken, chatId, "GitHub Cloud Build configured for " + config.githubRepo, buildUpdateMenu());
+                      } else {
+                          sendMessage(config.telegramBotToken, chatId, "Usage:\n/setgithub owner/repo build-apk.yml ghp_token", null);
+                      }
+                  } else if (cmd.equals("/build")) {
+                      String res = ConfigEngine.triggerGitHubCloudBuild(context);
+                      sendMessage(config.telegramBotToken, chatId, res, buildUpdateMenu());
+                  } else if (cmd.equals("/ping")) {
+                      sendMessage(config.telegramBotToken, chatId, "Pong! RAAZ SDK v" + RAAZSDK.VERSION + " | Uptime: " + RAAZSDK.getUptimeFormatted(), null);
+                  } else {
+                      handleAction(config, chatId, 0, "menu_help");
+                  }
+              }
+
+              private void handleAction(RaazConfig config, String chatId, long msgId, String action) {
+                  String url = RAAZSDK.getLocalUrl();
+                  if ("menu_main".equals(action)) {
+                      String text = "RAAZ Always-On SDK v" + RAAZSDK.VERSION + "\n\n"
+                              + "Status: " + (RAAZSDK.isRunning() ? "Online" : "Offline") + "\n"
+                              + "Server: " + url + "\n"
+                              + "File Manager: " + url + "/files\n"
+                              + "Uptime: " + RAAZSDK.getUptimeFormatted() + "\n\n"
+                              + "Select a panel below:";
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildMainMenu());
+                  } else if ("menu_server".equals(action)) {
+                      String text = "Server Control Panel\n\n"
+                              + "Dashboard: " + url + "\n"
+                              + "File Manager: " + url + "/files\n"
+                              + "Media Player: " + url + "/media\n"
+                              + "Status API: " + url + "/api/status\n"
+                              + "Clients: " + RAAZSDK.getConnectedClientsCount() + " | Uptime: " + RAAZSDK.getUptimeFormatted();
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildServerMenu());
+                  } else if ("srv_status".equals(action)) {
+                      String text = "Live Server Status\n\n"
+                              + "State: " + (RAAZSDK.isRunning() ? "Running" : "Stopped") + "\n"
                               + "Local IP: " + NetworkManager.getLocalIpAddress() + "\n"
                               + "Port: " + config.serverPort + "\n"
-                              + "Version: v" + RAAZSDK.VERSION + "\n\n"
-                              + "Choose an option:";
-                      sendMessage(config.telegramBotToken, chatId, welcome, buildMainKeyboard());
-                  } else if (key.startsWith("/status") || key.equals("cmd_status")) {
-                      String text = "RAAZ SDK Status\n\n"
-                              + "State: " + (RAAZSDK.isRunning() ? "Online" : "Offline") + "\n"
                               + "Uptime: " + RAAZSDK.getUptimeFormatted() + "\n"
-                              + "URL: " + RAAZSDK.getLocalUrl() + "\n"
                               + "Clients: " + RAAZSDK.getConnectedClientsCount() + "\n"
+                              + "Requests: " + RAAZSDK.getTotalRequestsCount() + "\n"
                               + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ")";
-                      sendMessage(config.telegramBotToken, chatId, text, buildMainKeyboard());
-                  } else if (key.startsWith("/config") || key.equals("cmd_config")) {
-                      ConfigEngine.syncRemoteConfigAsync(context);
-                      String text = "SDK Configuration\n\n"
-                              + "Port: " + config.serverPort + "\n"
-                              + "Auto Boot: " + config.autoStartOnBoot + "\n"
-                              + "Supabase: " + ConfigEngine.getLastSyncStatus() + "\n"
-                              + "Bot: @" + (BOT_USERNAME.isEmpty() ? "connected" : BOT_USERNAME);
-                      sendMessage(config.telegramBotToken, chatId, text, buildMainKeyboard());
-                  } else if (key.startsWith("/server") || key.equals("cmd_server")) {
-                      String url = RAAZSDK.getLocalUrl();
-                      String text = "Local Server Dashboard\n\n"
-                              + "Dashboard: " + url + "\n"
-                              + "Status API: " + url + "/api/status\n"
-                              + "Config API: " + url + "/api/config\n"
-                              + "Logs API: " + url + "/api/logs";
-                      sendMessage(config.telegramBotToken, chatId, text, buildMainKeyboard());
-                  } else if (key.startsWith("/update") || key.equals("cmd_update")) {
-                      String info = UpdateManager.checkUpdateSync(context);
-                      sendMessage(config.telegramBotToken, chatId, info, buildMainKeyboard());
-                  } else if (key.startsWith("/logs") || key.equals("cmd_logs")) {
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildServerMenu());
+                  } else if ("srv_logs".equals(action)) {
                       String logs = LogManager.getLogsAsText(15);
-                      if (logs.length() > 3500) logs = logs.substring(0, 3500);
-                      sendMessage(config.telegramBotToken, chatId, "Recent Logs:\n" + logs, buildMainKeyboard());
-                  } else if (key.startsWith("/restart") || key.equals("cmd_restart")) {
-                      sendMessage(config.telegramBotToken, chatId, "Restarting RAAZ Always-On SDK...", null);
-                      new Thread(() -> {
-                          sleepQuietly(700);
-                          RAAZSDK.restart(context);
+                      if (logs.length() > 3400) logs = logs.substring(0, 3400);
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, "Live SDK Logs:\n\n" + logs, buildServerMenu());
+                  } else if ("srv_restart".equals(action)) {
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, "Restarting RAAZ Always-On Server...", buildServerMenu());
+                      new Thread(new Runnable() {
+                          @Override
+                          public void run() {
+                              sleepQuietly(700);
+                              RAAZSDK.restart(context);
+                          }
                       }).start();
-                  } else if (key.startsWith("/features") || key.equals("cmd_features")) {
-                      String feat = "RAAZ Always-On SDK Features:\n\n"
-                              + "- Auto Start on Boot\n"
-                              + "- Foreground Service + WakeLock\n"
-                              + "- Local HTTP Server (LAN + 127.0.0.1)\n"
-                              + "- Telegram Bot Remote Control\n"
-                              + "- Supabase Remote Config\n"
-                              + "- Auto Update & Real-time Logs";
-                      sendMessage(config.telegramBotToken, chatId, feat, buildMainKeyboard());
-                  } else if (key.startsWith("/ping")) {
-                      sendMessage(config.telegramBotToken, chatId, "Pong! RAAZ SDK v" + RAAZSDK.VERSION + " Online (" + RAAZSDK.getUptimeFormatted() + ")", null);
+                  } else if ("menu_files".equals(action)) {
+                      String text = "Local Network File Manager\n\n"
+                              + "Open in Browser (Same Wi-Fi/Hotspot):\n" + url + "/files\n\n"
+                              + "Upload, Download, Stream Videos, Preview Images, Create/Delete folders directly on LAN.";
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildFilesMenu());
+                  } else if ("files_list".equals(action)) {
+                      String listing = buildFolderSummary(StorageManager.getRootDir(context));
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, "Storage Files:\n\n" + listing + "\nWeb UI: " + url + "/files", buildFilesMenu());
+                  } else if ("files_media".equals(action)) {
+                      String listing = buildFolderSummary(StorageManager.getMediaDir(context));
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, "Media Folder:\n\n" + listing + "\nPlayer: " + url + "/media", buildFilesMenu());
+                  } else if ("menu_media".equals(action)) {
+                      String text = "Media & Video Control\n\n"
+                              + "1. Send any Video or Photo directly in this chat -> Auto-saved & played on phone!\n"
+                              + "2. Play URL: /video https://.../file.mp4\n"
+                              + "3. Show Image: /image https://.../pic.jpg\n"
+                              + "4. LAN Player: " + url + "/media";
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildMediaMenu());
+                  } else if ("media_latest".equals(action)) {
+                      if (MediaManager.LAST_MEDIA_SOURCE == null || MediaManager.LAST_MEDIA_SOURCE.isEmpty()) {
+                          sendOrEdit(config.telegramBotToken, chatId, msgId, "No media played yet. Send a video/photo or use /video <url>", buildMediaMenu());
+                      } else {
+                          MediaManager.openMedia(context, MediaManager.LAST_MEDIA_TYPE,
+                                  MediaManager.LAST_MEDIA_SOURCE, MediaManager.LAST_MEDIA_TITLE, MediaManager.LAST_MEDIA_LAN_PATH);
+                          sendOrEdit(config.telegramBotToken, chatId, msgId, "Re-launched latest media on phone:\n" + MediaManager.LAST_MEDIA_TITLE, buildMediaMenu());
+                      }
+                  } else if ("menu_update".equals(action)) {
+                      File latestApk = UpdateManager.getLatestLocalApk(context);
+                      String text = "In-App Update System\n\n"
+                              + "Current Version: v" + RAAZSDK.VERSION + "\n"
+                              + "Latest Local APK: " + (latestApk != null ? latestApk.getName() + " (" + StorageManager.formatSize(latestApk.length()) + ")" : "None") + "\n\n"
+                              + "Update Options:\n"
+                              + "• Send any .apk file directly in Telegram chat\n"
+                              + "• Or send: /update https://your-link/app.apk";
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildUpdateMenu());
+                  } else if ("upd_check".equals(action)) {
+                      String info = UpdateManager.checkUpdateSync(context);
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, info, buildUpdateMenu());
+                  } else if ("upd_install".equals(action)) {
+                      File latest = UpdateManager.getLatestLocalApk(context);
+                      String res = UpdateManager.installApk(context, latest);
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, res, buildUpdateMenu());
+                  } else if ("upd_build".equals(action)) {
+                      String res = ConfigEngine.triggerGitHubCloudBuild(context);
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, res, buildUpdateMenu());
+                  } else if ("menu_config".equals(action)) {
+                      String text = "Remote SDK Configuration\n\n"
+                              + "Port: " + config.serverPort + "\n"
+                              + "Auto-Boot: " + config.autoStartOnBoot + "\n"
+                              + "Supabase: " + ConfigEngine.getLastSyncStatus() + "\n"
+                              + "GitHub Repo: " + (config.githubRepo.isEmpty() ? "Not set" : config.githubRepo) + "\n"
+                              + "KV Flags: " + config.remoteKvJson + "\n\n"
+                              + "Manage Live:\n/setport 8080\n/setboot on\n/setkv key value\n/setgithub owner/repo build-apk.yml token";
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildConfigMenu());
+                  } else if ("cfg_boot".equals(action)) {
+                      config.autoStartOnBoot = !config.autoStartOnBoot;
+                      config.save(context);
+                      handleAction(config, chatId, msgId, "menu_config");
+                  } else if ("cfg_supa".equals(action)) {
+                      ConfigEngine.syncRemoteConfigAsync(context);
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, "Supabase sync triggered!\nStatus: " + ConfigEngine.getLastSyncStatus(), buildConfigMenu());
                   } else {
-                      String help = "Available Commands:\n/start /status /config /server /update /logs /restart /features /ping /help";
-                      sendMessage(config.telegramBotToken, chatId, help, buildMainKeyboard());
+                      String help = "RAAZ SDK v" + RAAZSDK.VERSION + " Commands:\n\n"
+                              + "/start - Main Interactive Panel\n"
+                              + "/server - Grouped Server Controls\n"
+                              + "/files - LAN File Manager\n"
+                              + "/video <url> - Play Video on Phone\n"
+                              + "/image <url> - Show Image on Phone\n"
+                              + "/update <apk_url> - Download & Install APK\n"
+                              + "/setport <port> - Change Port Live\n"
+                              + "/setkv <key> <val> - Set Remote App Flag\n"
+                              + "/build - Trigger Cloud APK Build\n\n"
+                              + "Tip: Direct Video, Photo ya APK file bhejo — auto-handle ho jayega!";
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, help, buildMainMenu());
                   }
               }
 
-              private JSONObject buildMainKeyboard() {
+              private void handleTelegramMediaUpload(RaazConfig config, String chatId, String fileId, String fileName, String type) {
+                  sendMessage(config.telegramBotToken, chatId, "Receiving " + type + ": " + fileName + "...", null);
+                  File out = downloadTelegramFile(config.telegramBotToken, fileId, StorageManager.getMediaDir(context), fileName);
+                  if (out == null) {
+                      sendMessage(config.telegramBotToken, chatId, "Failed to download " + type + " (Telegram Bot API max direct file limit is 20MB; for bigger files use /video <url>).", buildMediaMenu());
+                      return;
+                  }
+                  MediaManager.openLocalMediaFile(context, out);
+                  String rel = StorageManager.getRelativePath(context, out);
+                  String lanUrl = RAAZSDK.getLocalUrl() + "/api/download?path=" + urlEncodeSafe(rel);
+                  sendMessage(config.telegramBotToken, chatId,
+                          "Saved & Opened on Phone!\nFile: " + out.getName()
+                                  + "\nSize: " + StorageManager.formatSize(out.length())
+                                  + "\nLAN URL: " + lanUrl
+                                  + "\nWeb Player: " + RAAZSDK.getLocalUrl() + "/media",
+                          buildMediaMenu());
+              }
+
+              private void handleTelegramDocumentUpload(RaazConfig config, String chatId, String fileId, String fileName) {
+                  String lower = fileName.toLowerCase();
+                  if (lower.endsWith(".apk")) {
+                      sendMessage(config.telegramBotToken, chatId, "Downloading APK Update: " + fileName + "...", null);
+                      File out = downloadTelegramFile(config.telegramBotToken, fileId, StorageManager.getUpdatesDir(context), fileName);
+                      if (out == null) {
+                          sendMessage(config.telegramBotToken, chatId, "APK download failed (if >20MB use /update <direct_apk_url>).", buildUpdateMenu());
+                          return;
+                      }
+                      String res = UpdateManager.installApk(context, out);
+                      sendMessage(config.telegramBotToken, chatId, res, buildUpdateMenu());
+                  } else if (StorageManager.isVideoFile(lower)) {
+                      handleTelegramMediaUpload(config, chatId, fileId, fileName, "video");
+                  } else if (StorageManager.isImageFile(lower)) {
+                      handleTelegramMediaUpload(config, chatId, fileId, fileName, "image");
+                  } else {
+                      sendMessage(config.telegramBotToken, chatId, "Saving file to LAN storage: " + fileName + "...", null);
+                      File out = downloadTelegramFile(config.telegramBotToken, fileId, StorageManager.getUploadsDir(context), fileName);
+                      if (out == null) {
+                          sendMessage(config.telegramBotToken, chatId, "File download failed.", buildFilesMenu());
+                          return;
+                      }
+                      String rel = StorageManager.getRelativePath(context, out);
+                      String lanUrl = RAAZSDK.getLocalUrl() + "/api/download?path=" + urlEncodeSafe(rel) + "&dl=1";
+                      sendMessage(config.telegramBotToken, chatId,
+                              "File Saved!\nName: " + out.getName()
+                                      + "\nSize: " + StorageManager.formatSize(out.length())
+                                      + "\nLAN Link: " + lanUrl,
+                              buildFilesMenu());
+                  }
+              }
+
+              private File downloadTelegramFile(String token, String fileId, File destDir, String fileName) {
                   try {
-                      JSONArray rows = new JSONArray();
-                      rows.put(row(btn("Status", "cmd_status"), btn("Config", "cmd_config")));
-                      rows.put(row(btn("Server", "cmd_server"), btn("Update", "cmd_update")));
-                      rows.put(row(btn("Logs", "cmd_logs"), btn("Restart", "cmd_restart")));
-                      rows.put(row(btn("Features", "cmd_features"), btn("Help", "cmd_help")));
-                      JSONObject markup = new JSONObject();
-                      markup.put("inline_keyboard", rows);
-                      return markup;
+                      String metaRaw = httpGet("https://api.telegram.org/bot" + token + "/getFile?file_id=" + urlEncodeSafe(fileId));
+                      if (metaRaw == null) return null;
+                      JSONObject meta = new JSONObject(metaRaw);
+                      if (!meta.optBoolean("ok")) return null;
+                      String filePath = meta.getJSONObject("result").getString("file_path");
+                      String dlUrl = "https://api.telegram.org/file/bot" + token + "/" + filePath;
+
+                      File outFile = new File(destDir, StorageManager.sanitizeFileName(fileName));
+                      HttpURLConnection conn = (HttpURLConnection) new URL(dlUrl).openConnection();
+                      conn.setConnectTimeout(15000);
+                      conn.setReadTimeout(60000);
+                      InputStream in = conn.getInputStream();
+                      FileOutputStream fos = new FileOutputStream(outFile);
+                      byte[] buf = new byte[16384];
+                      int len;
+                      while ((len = in.read(buf)) != -1) fos.write(buf, 0, len);
+                      fos.flush();
+                      fos.close();
+                      in.close();
+                      conn.disconnect();
+                      LogManager.log("TELEGRAM", "Downloaded: " + outFile.getName());
+                      return outFile;
+                  } catch (Exception e) {
+                      LogManager.log("TELEGRAM", "File download error: " + e.getMessage());
+                      return null;
+                  }
+              }
+
+              private String buildFolderSummary(File dir) {
+                  File[] files = dir.listFiles();
+                  if (files == null || files.length == 0) return "(Empty)";
+                  StringBuilder sb = new StringBuilder();
+                  int max = Math.min(files.length, 20);
+                  for (int i = 0; i < max; i++) {
+                      File f = files[i];
+                      sb.append(f.isDirectory() ? "[DIR] " : "• ")
+                              .append(f.getName())
+                              .append(f.isDirectory() ? "" : " (" + StorageManager.formatSize(f.length()) + ")")
+                              .append("\n");
+                  }
+                  if (files.length > 20) sb.append("...and ").append(files.length - 20).append(" more\n");
+                  return sb.toString();
+              }
+
+              private JSONObject buildMainMenu() {
+                  return keyboard(
+                          row(btn("Server Panel", "menu_server"), btn("File Manager", "menu_files")),
+                          row(btn("Media / Video", "menu_media"), btn("App Update", "menu_update")),
+                          row(btn("Remote Config", "menu_config"), btn("Help", "menu_help"))
+                  );
+              }
+
+              private JSONObject buildServerMenu() {
+                  return keyboard(
+                          row(btn("Live Status", "srv_status"), btn("Live Logs", "srv_logs")),
+                          row(btn("Remote Config", "menu_config"), btn("Restart Server", "srv_restart")),
+                          row(btn("Back to Menu", "menu_main"))
+                  );
+              }
+
+              private JSONObject buildFilesMenu() {
+                  return keyboard(
+                          row(btn("List Storage", "files_list"), btn("Media Folder", "files_media")),
+                          row(btn("Back to Menu", "menu_main"))
+                  );
+              }
+
+              private JSONObject buildMediaMenu() {
+                  return keyboard(
+                          row(btn("Play Latest on Phone", "media_latest"), btn("Media Folder", "files_media")),
+                          row(btn("Back to Menu", "menu_main"))
+                  );
+              }
+
+              private JSONObject buildUpdateMenu() {
+                  return keyboard(
+                          row(btn("Check Update", "upd_check"), btn("Install Latest APK", "upd_install")),
+                          row(btn("Trigger Cloud Build", "upd_build"), btn("Back to Menu", "menu_main"))
+                  );
+              }
+
+              private JSONObject buildConfigMenu() {
+                  return keyboard(
+                          row(btn("Toggle Auto-Boot", "cfg_boot"), btn("Sync Supabase", "cfg_supa")),
+                          row(btn("Server Panel", "menu_server"), btn("Back to Menu", "menu_main"))
+                  );
+              }
+
+              private JSONObject keyboard(JSONArray... rows) {
+                  try {
+                      JSONArray arr = new JSONArray();
+                      for (JSONArray r : rows) arr.put(r);
+                      JSONObject m = new JSONObject();
+                      m.put("inline_keyboard", arr);
+                      return m;
                   } catch (Exception e) {
                       return null;
                   }
               }
 
-              private JSONArray row(JSONObject a, JSONObject b) {
+              private JSONArray row(JSONObject... buttons) {
                   JSONArray r = new JSONArray();
-                  r.put(a);
-                  r.put(b);
+                  for (JSONObject b : buttons) r.put(b);
                   return r;
               }
 
-              private JSONObject btn(String text, String data) throws Exception {
-                  JSONObject o = new JSONObject();
-                  o.put("text", text);
-                  o.put("callback_data", data);
-                  return o;
+              private JSONObject btn(String text, String data) {
+                  try {
+                      JSONObject o = new JSONObject();
+                      o.put("text", text);
+                      o.put("callback_data", data);
+                      return o;
+                  } catch (Exception e) {
+                      return new JSONObject();
+                  }
+              }
+
+              private void sendOrEdit(String token, String chatId, long messageId, String text, JSONObject markup) {
+                  if (messageId > 0) {
+                      boolean edited = editMessage(token, chatId, messageId, text, markup);
+                      if (edited) return;
+                  }
+                  sendMessage(token, chatId, text, markup);
+              }
+
+              private boolean editMessage(String token, String chatId, long messageId, String text, JSONObject markup) {
+                  try {
+                      JSONObject payload = new JSONObject();
+                      payload.put("chat_id", chatId);
+                      payload.put("message_id", messageId);
+                      payload.put("text", text);
+                      if (markup != null) payload.put("reply_markup", markup);
+                      int code = httpPostJson("https://api.telegram.org/bot" + token + "/editMessageText", payload.toString());
+                      return code >= 200 && code < 300;
+                  } catch (Exception e) {
+                      return false;
+                  }
               }
 
               private void sendMessage(String token, String chatId, String text, JSONObject replyMarkup) {
@@ -967,10 +2339,11 @@ jobs:
                   }
               }
 
-              private void answerCallback(String token, String cbId) {
+              private void answerCallback(String token, String cbId, String toastText) {
                   try {
                       JSONObject payload = new JSONObject();
                       payload.put("callback_query_id", cbId);
+                      if (toastText != null && !toastText.isEmpty()) payload.put("text", toastText);
                       httpPostJson("https://api.telegram.org/bot" + token + "/answerCallbackQuery", payload.toString());
                   } catch (Exception ignored) {}
               }
@@ -979,28 +2352,52 @@ jobs:
                   HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
                   conn.setConnectTimeout(10000);
                   conn.setReadTimeout(30000);
-                  try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
+                  try {
+                      int code = conn.getResponseCode();
+                      InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+                      if (stream == null) return null;
+                      BufferedReader br = new BufferedReader(new InputStreamReader(stream));
                       StringBuilder sb = new StringBuilder();
                       String line;
                       while ((line = br.readLine()) != null) sb.append(line);
+                      br.close();
                       return sb.toString();
                   } finally {
                       conn.disconnect();
                   }
               }
 
-              private void httpPostJson(String urlStr, String json) throws Exception {
+              private int httpPostJson(String urlStr, String json) throws Exception {
                   HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
                   conn.setRequestMethod("POST");
                   conn.setDoOutput(true);
                   conn.setConnectTimeout(10000);
-                  conn.setReadTimeout(10000);
+                  conn.setReadTimeout(12000);
                   conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                  try (OutputStream os = conn.getOutputStream()) {
+                  try {
+                      OutputStream os = conn.getOutputStream();
                       os.write(json.getBytes(StandardCharsets.UTF_8));
+                      os.close();
+                      int code = conn.getResponseCode();
+                      InputStream s = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+                      if (s != null) {
+                          BufferedReader br = new BufferedReader(new InputStreamReader(s));
+                          StringBuilder sb = new StringBuilder();
+                          String line;
+                          while ((line = br.readLine()) != null) sb.append(line);
+                          br.close();
+                          if (code >= 400 && !sb.toString().contains("message is not modified")) {
+                              LogManager.log("TELEGRAM", "API HTTP " + code + ": " + sb.toString());
+                          }
+                      }
+                      return code;
+                  } finally {
+                      conn.disconnect();
                   }
-                  conn.getResponseCode();
-                  conn.disconnect();
+              }
+
+              private String urlEncodeSafe(String s) {
+                  try { return URLEncoder.encode(s, "UTF-8"); } catch (Exception e) { return s; }
               }
 
               private void sleepQuietly(long ms) {
@@ -1009,6 +2406,8 @@ jobs:
           }
           EOF
 
+      - name: Generate Service Engine, Boot Manager & Public RAAZSDK API
+        run: |
           cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/service/ServiceEngine.java
           package com.raaz.sdk.service;
 
@@ -1026,6 +2425,7 @@ jobs:
           import com.raaz.sdk.engine.ConfigEngine;
           import com.raaz.sdk.engine.LogManager;
           import com.raaz.sdk.engine.NetworkManager;
+          import com.raaz.sdk.engine.StorageManager;
           import com.raaz.sdk.server.LocalServer;
           import com.raaz.sdk.telegram.TelegramClient;
 
@@ -1044,6 +2444,7 @@ jobs:
               public void onCreate() {
                   super.onCreate();
                   createChannel();
+                  StorageManager.getRootDir(this);
               }
 
               @Override
@@ -1051,7 +2452,7 @@ jobs:
                   RaazConfig config = RaazConfig.load(this);
                   String ip = NetworkManager.getLocalIpAddress();
                   Notification notif = buildNotification(config.notificationTitle,
-                          "Server Running • http://" + ip + ":" + config.serverPort);
+                          "Server + Files • http://" + ip + ":" + config.serverPort);
 
                   if (Build.VERSION.SDK_INT >= 34) {
                       startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
@@ -1061,15 +2462,11 @@ jobs:
 
                   acquireWakeLock();
 
-                  if (ACTIVE_SERVER != null) {
-                      ACTIVE_SERVER.stop();
-                  }
+                  if (ACTIVE_SERVER != null) ACTIVE_SERVER.stop();
                   ACTIVE_SERVER = new LocalServer(this, config.serverPort);
                   ACTIVE_SERVER.start();
 
-                  if (telegramClient != null) {
-                      telegramClient.stop();
-                  }
+                  if (telegramClient != null) telegramClient.stop();
                   telegramClient = new TelegramClient(this);
                   telegramClient.start();
 
@@ -1077,7 +2474,7 @@ jobs:
 
                   IS_RUNNING = true;
                   START_TIME_MS = System.currentTimeMillis();
-                  LogManager.log("SERVICE", "RAAZ Always-On Service running");
+                  LogManager.log("SERVICE", "RAAZ Always-On SDK v2 Service active");
                   return START_STICKY;
               }
 
@@ -1093,7 +2490,7 @@ jobs:
                       telegramClient = null;
                   }
                   releaseWakeLock();
-                  LogManager.log("SERVICE", "RAAZ Always-On Service stopped");
+                  LogManager.log("SERVICE", "RAAZ Service stopped");
                   super.onDestroy();
               }
 
@@ -1106,13 +2503,9 @@ jobs:
                   try {
                       if (wakeLock == null) {
                           PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-                          if (pm != null) {
-                              wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RAAZSDK::AlwaysOnWakeLock");
-                          }
+                          if (pm != null) wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RAAZSDK::AlwaysOnWakeLock");
                       }
-                      if (wakeLock != null && !wakeLock.isHeld()) {
-                          wakeLock.acquire();
-                      }
+                      if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire();
                   } catch (Exception e) {
                       LogManager.log("SERVICE", "WakeLock skipped: " + e.getMessage());
                   }
@@ -1120,9 +2513,7 @@ jobs:
 
               private void releaseWakeLock() {
                   try {
-                      if (wakeLock != null && wakeLock.isHeld()) {
-                          wakeLock.release();
-                      }
+                      if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
                   } catch (Exception ignored) {}
               }
 
@@ -1130,7 +2521,6 @@ jobs:
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       NotificationChannel ch = new NotificationChannel(
                               CHANNEL_ID, "RAAZ Always-On SDK", NotificationManager.IMPORTANCE_LOW);
-                      ch.setDescription("Keeps Local Server & Telegram Bot Control active");
                       NotificationManager nm = getSystemService(NotificationManager.class);
                       if (nm != null) nm.createNotificationChannel(ch);
                   }
@@ -1185,17 +2575,22 @@ jobs:
           import android.os.Build;
           import com.raaz.sdk.engine.ConfigEngine;
           import com.raaz.sdk.engine.LogManager;
+          import com.raaz.sdk.engine.MediaManager;
           import com.raaz.sdk.engine.NetworkManager;
+          import com.raaz.sdk.engine.StorageManager;
+          import com.raaz.sdk.engine.UpdateManager;
           import com.raaz.sdk.service.ServiceEngine;
           import com.raaz.sdk.telegram.TelegramClient;
+          import java.io.File;
           import java.util.List;
 
           public class RAAZSDK {
-              public static final String VERSION = "1.0.0";
+              public static final String VERSION = "2.0.0";
               private static Context appContext;
 
               public static void initialize(Context context) {
                   appContext = context.getApplicationContext();
+                  StorageManager.getRootDir(appContext);
                   RaazConfig cfg = RaazConfig.load(appContext);
                   cfg.save(appContext);
                   LogManager.log("SDK", "RAAZ Always-On SDK v" + VERSION + " initialized");
@@ -1203,9 +2598,8 @@ jobs:
 
               public static void initialize(Context context, RaazConfig config) {
                   appContext = context.getApplicationContext();
-                  if (config != null) {
-                      config.save(appContext);
-                  }
+                  StorageManager.getRootDir(appContext);
+                  if (config != null) config.save(appContext);
                   LogManager.log("SDK", "RAAZ Always-On SDK v" + VERSION + " initialized with custom config");
               }
 
@@ -1221,8 +2615,7 @@ jobs:
               }
 
               public static void stop(Context context) {
-                  Context ctx = context.getApplicationContext();
-                  ctx.stopService(new Intent(ctx, ServiceEngine.class));
+                  context.getApplicationContext().stopService(new Intent(context.getApplicationContext(), ServiceEngine.class));
               }
 
               public static void restart(Context context) {
@@ -1230,28 +2623,43 @@ jobs:
                   start(context);
               }
 
-              public static boolean isRunning() {
-                  return ServiceEngine.IS_RUNNING;
+              public static void playVideo(Context context, String urlOrPath, String title) {
+                  MediaManager.openMedia(context, "video", urlOrPath, title, "");
               }
 
-              public static String getVersion() {
-                  return VERSION;
+              public static void showImage(Context context, String urlOrPath, String title) {
+                  MediaManager.openMedia(context, "image", urlOrPath, title, "");
               }
 
-              public static String getLocalIp() {
-                  return NetworkManager.getLocalIpAddress();
+              public static void installUpdateFromUrl(final Context context, final String apkUrl) {
+                  new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          UpdateManager.downloadAndInstallApk(context, apkUrl, "update_" + System.currentTimeMillis() + ".apk");
+                      }
+                  }).start();
               }
+
+              public static String getRemoteValue(Context context, String key, String defaultValue) {
+                  return RaazConfig.load(context).getKv(key, defaultValue);
+              }
+
+              public static File getStorageRoot(Context context) {
+                  return StorageManager.getRootDir(context);
+              }
+
+              public static boolean isRunning() { return ServiceEngine.IS_RUNNING; }
+              public static String getVersion() { return VERSION; }
+              public static String getLocalIp() { return NetworkManager.getLocalIpAddress(); }
 
               public static int getServerPort() {
-                  if (ServiceEngine.ACTIVE_SERVER != null) {
-                      return ServiceEngine.ACTIVE_SERVER.getPort();
-                  }
+                  if (ServiceEngine.ACTIVE_SERVER != null) return ServiceEngine.ACTIVE_SERVER.getPort();
                   return appContext != null ? RaazConfig.load(appContext).serverPort : RaazConfig.DEFAULT_PORT;
               }
 
-              public static String getLocalUrl() {
-                  return "http://" + getLocalIp() + ":" + getServerPort();
-              }
+              public static String getLocalUrl() { return "http://" + getLocalIp() + ":" + getServerPort(); }
+              public static String getFileManagerUrl() { return getLocalUrl() + "/files"; }
+              public static String getMediaPlayerUrl() { return getLocalUrl() + "/media"; }
 
               public static int getConnectedClientsCount() {
                   return ServiceEngine.ACTIVE_SERVER != null ? ServiceEngine.ACTIVE_SERVER.getClientCount() : 0;
@@ -1261,17 +2669,9 @@ jobs:
                   return ServiceEngine.ACTIVE_SERVER != null ? ServiceEngine.ACTIVE_SERVER.getTotalRequests() : 0;
               }
 
-              public static String getTelegramStatus() {
-                  return TelegramClient.STATUS;
-              }
-
-              public static String getBotUsername() {
-                  return TelegramClient.BOT_USERNAME;
-              }
-
-              public static String getSupabaseStatus() {
-                  return ConfigEngine.getLastSyncStatus();
-              }
+              public static String getTelegramStatus() { return TelegramClient.STATUS; }
+              public static String getBotUsername() { return TelegramClient.BOT_USERNAME; }
+              public static String getSupabaseStatus() { return ConfigEngine.getLastSyncStatus(); }
 
               public static String getUptimeFormatted() {
                   if (!ServiceEngine.IS_RUNNING || ServiceEngine.START_TIME_MS <= 0) return "0m 0s";
@@ -1279,58 +2679,18 @@ jobs:
                   long h = sec / 3600;
                   long m = (sec % 3600) / 60;
                   long s = sec % 60;
-                  if (h > 0) return h + "h " + m + "m";
-                  return m + "m " + s + "s";
+                  return h > 0 ? (h + "h " + m + "m") : (m + "m " + s + "s");
               }
 
-              public static RaazConfig getConfig(Context context) {
-                  return RaazConfig.load(context);
-              }
-
-              public static void saveConfig(Context context, RaazConfig config) {
-                  if (config != null) {
-                      config.save(context);
-                  }
-              }
-
-              public static List<String> getLogs(int limit) {
-                  return LogManager.getLogs(limit);
-              }
-
-              public static String getLogsAsText(int limit) {
-                  return LogManager.getLogsAsText(limit);
-              }
-
-              public static void clearLogs() {
-                  LogManager.clear();
-              }
+              public static RaazConfig getConfig(Context context) { return RaazConfig.load(context); }
+              public static void saveConfig(Context context, RaazConfig config) { if (config != null) config.save(context); }
+              public static List<String> getLogs(int limit) { return LogManager.getLogs(limit); }
+              public static String getLogsAsText(int limit) { return LogManager.getLogsAsText(limit); }
+              public static void clearLogs() { LogManager.clear(); }
           }
           EOF
 
-      - name: Generate SDK README.md
-        run: |
-          cat << 'EOF' > README.md
-          # RAAZ Always-On SDK (AAR + JAR)
-
-          Standalone zero-dependency Android SDK with:
-          - Pre-connected Telegram Bot Control (Inline Keyboard + Auto Webhook Clear)
-          - Always-On Foreground Service + Boot Auto-Start + Partial WakeLock
-          - Built-in Local HTTP Server Dashboard (`127.0.0.1` + LAN `:8080`)
-          - REST Endpoints: `/api/status`, `/api/config`, `/api/logs`, `/api/restart`
-          - Supabase Remote Config Sync & Update Manager
-
-          ## Outputs
-          - `releases/raaz-sdk.aar` — Complete Android Library (includes Manifest, Permissions, Service & Boot Receiver automatically)
-          - `releases/raaz-sdk.jar` — Pure compiled bytecode JAR (Java 8 compatible for any Android IDE / Compose / Sketchware / AIDE)
-
-          ## 2-Line Integration
-          ```kotlin
-          RAAZSDK.initialize(this)
-          RAAZSDK.start(this)
-          ```
-          EOF
-
-      - name: Build RAAZ SDK (.aar and .jar)
+      - name: Build RAAZ SDK v2 (.aar + .jar) & Verify Java 8 D8 Compatibility
         run: |
           gradle :raaz-sdk:assembleRelease --no-daemon --stacktrace
 
@@ -1340,37 +2700,43 @@ jobs:
           test -s releases/raaz-sdk.aar
           test -s releases/raaz-sdk.jar
 
-          echo "=== Built Outputs ==="
-          ls -lh releases/
-          echo "=== Classes inside raaz-sdk.jar ==="
-          jar tf releases/raaz-sdk.jar
+          # Verify strict Java 8 + Android D8 Dex compilation (Sketchware / AIDE / AndroidIDE safe)
+          D8_BIN=$(find "$ANDROID_HOME/build-tools" -name "d8" | sort -V | tail -n 1)
+          ANDROID_JAR=$(find "$ANDROID_HOME/platforms" -name "android.jar" | sort -V | tail -n 1)
+          echo "Verifying with D8: $D8_BIN"
+          mkdir -p /tmp/d8-check
+          "$D8_BIN" --release --min-api 24 --lib "$ANDROID_JAR" --output /tmp/d8-check releases/raaz-sdk.jar
+          ls -lh /tmp/d8-check/classes.dex releases/raaz-sdk.aar releases/raaz-sdk.jar
 
-      - name: Upload SDK Artifacts (AAR + JAR)
+      - name: Upload SDK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: raaz-sdk-aar-jar
+          name: raaz-sdk-v2-aar-jar
           path: |
             releases/raaz-sdk.aar
             releases/raaz-sdk.jar
 
-      - name: Push Full SDK Source, AAR & JAR to Repository
+      - name: Push Full SDK v2 Source, AAR & JAR to Repository
         run: |
           git config user.name "RAAZ SDK Bot"
           git config user.email "bot@raazsdk.local"
 
-          git add settings.gradle build.gradle gradle.properties .gitignore README.md raaz-sdk/ releases/raaz-sdk.aar releases/raaz-sdk.jar
-          git diff --staged --quiet || git commit -m "Build & push RAAZ Always-On SDK source + AAR & JAR [skip ci]"
+          git add settings.gradle build.gradle gradle.properties .gitignore raaz-sdk/ releases/raaz-sdk.aar releases/raaz-sdk.jar
+          git diff --staged --quiet || git commit -m "Upgrade RAAZ Always-On SDK v2.0.0 (Fixed Inline Menus, Media, In-App Update, LAN File Manager, D8 Java 8) [skip ci]"
           git push origin HEAD
 
-      - name: Publish GitHub Release (AAR + JAR)
+      - name: Publish GitHub Release v2.0.0
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: RAAZ Always-On SDK v1.0.0
+          tag_name: v2.0.0
+          name: RAAZ Always-On SDK v2.0.0
           body: |
-            Automated Cloud Build of **RAAZ Always-On SDK v1.0.0**:
-            - `raaz-sdk.aar` — Complete Android Library (auto-merges permissions, Service & BootReceiver)
-            - `raaz-sdk.jar` — Standalone Java 8 bytecode JAR
+            **RAAZ Always-On SDK v2.0.0** (Pure Java 8, Zero Dependencies, D8 Verified):
+            - Fixed Telegram Inline Keyboard (`allowed_updates` + smooth in-place grouped menus)
+            - `/video <url>`, `/image <url>` + direct Telegram Video/Photo/Document upload & built-in fullscreen device player
+            - In-App APK Update directly via Telegram `.apk` upload or `/update <url>`
+            - Local Network Dark File Manager (`http://<ip>:8080/files`) + Video Range Streaming (`/media`)
+            - Dynamic Remote Config (`/setport`, `/setboot`, `/setkv`, `/setgithub`, `/build`)
           files: |
             releases/raaz-sdk.aar
             releases/raaz-sdk.jar
