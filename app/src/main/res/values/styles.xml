@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.RaazCompose" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#090418</item>
+        <item name="android:navigationBarColor">#090418</item>
+        <item name="android:windowBackground">#090418</item>
+    </style>
+</resources>
