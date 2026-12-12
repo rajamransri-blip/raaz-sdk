@@ -20,9 +20,7 @@ public class NetworkManager {
                 for (InetAddress addr : addrs) {
                     if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
                         String ip = addr.getHostAddress();
-                        if (ip != null && !ip.startsWith("127.")) {
-                            return ip;
-                        }
+                        if (ip != null && !ip.startsWith("127.")) return ip;
                     }
                 }
             }

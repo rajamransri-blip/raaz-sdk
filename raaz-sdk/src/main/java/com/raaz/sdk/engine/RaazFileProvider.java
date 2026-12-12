@@ -12,7 +12,6 @@ import java.io.File;
 import java.io.FileNotFoundException;
 
 public class RaazFileProvider extends ContentProvider {
-
     public static Uri getUriForFile(Context context, File file) {
         String authority = context.getApplicationContext().getPackageName() + ".raaz.fileprovider";
         String rel = StorageManager.getRelativePath(context, file);
@@ -23,19 +22,13 @@ public class RaazFileProvider extends ContentProvider {
                 .build();
     }
 
-    @Override
-    public boolean onCreate() {
-        return true;
-    }
+    @Override public boolean onCreate() { return true; }
 
     @Override
     public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
         File file = resolveUri(uri);
         if (file == null || !file.exists()) return null;
-
-        String[] cols = projection != null ? projection : new String[]{
-                OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE
-        };
+        String[] cols = projection != null ? projection : new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
         String[] outCols = new String[cols.length];
         Object[] values = new Object[cols.length];
         int i = 0;
@@ -52,7 +45,6 @@ public class RaazFileProvider extends ContentProvider {
         Object[] finalVals = new Object[i];
         System.arraycopy(outCols, 0, finalCols, 0, i);
         System.arraycopy(values, 0, finalVals, 0, i);
-
         MatrixCursor cursor = new MatrixCursor(finalCols, 1);
         cursor.addRow(finalVals);
         return cursor;
@@ -67,33 +59,18 @@ public class RaazFileProvider extends ContentProvider {
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         File file = resolveUri(uri);
-        if (file == null || !file.exists()) {
-            throw new FileNotFoundException("File not found for URI: " + uri);
-        }
+        if (file == null || !file.exists()) throw new FileNotFoundException("Not found: " + uri);
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
     }
 
-    @Override
-    public Uri insert(Uri uri, ContentValues values) {
-        return null;
-    }
-
-    @Override
-    public int delete(Uri uri, String selection, String[] selectionArgs) {
-        return 0;
-    }
-
-    @Override
-    public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) {
-        return 0;
-    }
+    @Override public Uri insert(Uri uri, ContentValues values) { return null; }
+    @Override public int delete(Uri uri, String selection, String[] selectionArgs) { return 0; }
+    @Override public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) { return 0; }
 
     private File resolveUri(Uri uri) {
         try {
-            if (getContext() == null || uri == null) return null;
-            String path = uri.getPath();
-            if (path == null) return null;
-            return StorageManager.resolveSafeFile(getContext(), path);
+            if (getContext() == null || uri == null || uri.getPath() == null) return null;
+            return StorageManager.resolveSafeFile(getContext(), uri.getPath());
         } catch (Exception e) {
             return null;
         }

@@ -8,27 +8,26 @@ import java.util.Locale;
 public class StorageManager {
     public static File getRootDir(Context context) {
         File base = context.getApplicationContext().getExternalFilesDir(null);
-        if (base == null) {
-            base = context.getApplicationContext().getFilesDir();
-        }
+        if (base == null) base = context.getApplicationContext().getFilesDir();
         File root = new File(base, "raaz_storage");
         if (!root.exists()) root.mkdirs();
         ensureSubDir(root, "media");
         ensureSubDir(root, "updates");
         ensureSubDir(root, "uploads");
+        ensureSubDir(root, "projects");
         return root;
     }
 
-    public static File getMediaDir(Context context) {
-        return ensureSubDir(getRootDir(context), "media");
-    }
+    public static File getMediaDir(Context context) { return ensureSubDir(getRootDir(context), "media"); }
+    public static File getUpdatesDir(Context context) { return ensureSubDir(getRootDir(context), "updates"); }
+    public static File getUploadsDir(Context context) { return ensureSubDir(getRootDir(context), "uploads"); }
+    public static File getProjectsDir(Context context) { return ensureSubDir(getRootDir(context), "projects"); }
 
-    public static File getUpdatesDir(Context context) {
-        return ensureSubDir(getRootDir(context), "updates");
-    }
-
-    public static File getUploadsDir(Context context) {
-        return ensureSubDir(getRootDir(context), "uploads");
+    // Internal private dir for DEX jars (supports read-only chmod for Android 14/15 dalvikvm)
+    public static File getToolchainDir(Context context) {
+        File dir = new File(context.getApplicationContext().getFilesDir(), "raaz_toolchain");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
     }
 
     private static File ensureSubDir(File parent, String name) {
@@ -63,9 +62,7 @@ public class StorageManager {
     }
 
     public static String sanitizeFileName(String name) {
-        if (name == null || name.trim().isEmpty()) {
-            return "file_" + System.currentTimeMillis();
-        }
+        if (name == null || name.trim().isEmpty()) return "file_" + System.currentTimeMillis();
         String clean = name.replace("\\", "_").replace("/", "_").replace("..", "_").trim();
         return clean.isEmpty() ? "file_" + System.currentTimeMillis() : clean;
     }
@@ -82,10 +79,10 @@ public class StorageManager {
         if (lower.endsWith(".webp")) return "image/webp";
         if (lower.endsWith(".apk")) return "application/vnd.android.package-archive";
         if (lower.endsWith(".json")) return "application/json";
-        if (lower.endsWith(".txt") || lower.endsWith(".log")) return "text/plain; charset=utf-8";
+        if (lower.endsWith(".java") || lower.endsWith(".xml") || lower.endsWith(".txt") || lower.endsWith(".log")) return "text/plain; charset=utf-8";
         if (lower.endsWith(".html")) return "text/html; charset=utf-8";
         if (lower.endsWith(".pdf")) return "application/pdf";
-        if (lower.endsWith(".zip")) return "application/zip";
+        if (lower.endsWith(".zip") || lower.endsWith(".jar")) return "application/zip";
         return "application/octet-stream";
     }
 

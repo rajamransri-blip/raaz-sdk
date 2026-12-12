@@ -4,6 +4,8 @@ import android.content.Context;
 import android.os.Build;
 import com.raaz.sdk.RAAZSDK;
 import com.raaz.sdk.RaazConfig;
+import com.raaz.sdk.compiler.ApkCompilerEngine;
+import com.raaz.sdk.compiler.ToolchainManager;
 import com.raaz.sdk.engine.ConfigEngine;
 import com.raaz.sdk.engine.LogManager;
 import com.raaz.sdk.engine.MediaManager;
@@ -15,6 +17,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -42,23 +45,14 @@ public class TelegramClient {
 
     public void start() {
         RaazConfig config = RaazConfig.load(context);
-        if (config.telegramBotToken == null || config.telegramBotToken.isEmpty()) {
-            STATUS = "No Token";
-            return;
-        }
+        if (config.telegramBotToken == null || config.telegramBotToken.isEmpty()) { STATUS = "No Token"; return; }
         if (running) return;
         running = true;
         STATUS = "Connecting...";
         workerPool = Executors.newCachedThreadPool();
-        pollingThread = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                pollLoop();
-            }
-        }, "RaazTelegramBot");
+        pollingThread = new Thread(new Runnable() { @Override public void run() { pollLoop(); } }, "RaazTelegramBot");
         pollingThread.setDaemon(true);
         pollingThread.start();
-        LogManager.log("TELEGRAM", "Bot polling started (callbacks enabled)");
     }
 
     public void stop() {
@@ -66,22 +60,14 @@ public class TelegramClient {
         STATUS = "Stopped";
         if (pollingThread != null) pollingThread.interrupt();
         if (workerPool != null) workerPool.shutdownNow();
-        LogManager.log("TELEGRAM", "Bot stopped");
     }
 
     private void pollLoop() {
-        RaazConfig initial = RaazConfig.load(context);
-        verifyBotAndClearWebhook(initial.telegramBotToken);
-
+        verifyBotAndClearWebhook(RaazConfig.load(context).telegramBotToken);
         while (running) {
             final RaazConfig config = RaazConfig.load(context);
-            if (config.telegramBotToken == null || config.telegramBotToken.isEmpty()) {
-                STATUS = "No Token";
-                sleepQuietly(5000);
-                continue;
-            }
+            if (config.telegramBotToken == null || config.telegramBotToken.isEmpty()) { sleepQuietly(5000); continue; }
             try {
-                // CRITICAL FIX: explicitly request both message & callback_query updates
                 String allowed = URLEncoder.encode("[\"message\",\"callback_query\"]", "UTF-8");
                 String apiUrl = "https://api.telegram.org/bot" + config.telegramBotToken
                         + "/getUpdates?timeout=25&offset=" + (lastUpdateId + 1)
@@ -97,23 +83,14 @@ public class TelegramClient {
                                 final JSONObject upd = result.getJSONObject(i);
                                 lastUpdateId = upd.optLong("update_id", lastUpdateId);
                                 if (workerPool != null && !workerPool.isShutdown()) {
-                                    workerPool.execute(new Runnable() {
-                                        @Override
-                                        public void run() {
-                                            handleUpdate(config, upd);
-                                        }
-                                    });
+                                    workerPool.execute(new Runnable() { @Override public void run() { handleUpdate(config, upd); } });
                                 }
                             }
                         }
                     }
                 }
             } catch (Exception e) {
-                if (running) {
-                    STATUS = "Reconnecting...";
-                    LogManager.log("TELEGRAM", "Poll retry: " + e.getMessage());
-                    sleepQuietly(4000);
-                }
+                if (running) { STATUS = "Reconnecting..."; sleepQuietly(4000); }
             }
         }
     }
@@ -124,18 +101,13 @@ public class TelegramClient {
             String meResp = httpGet("https://api.telegram.org/bot" + token + "/getMe");
             if (meResp != null) {
                 JSONObject root = new JSONObject(meResp);
-                if (root.optBoolean("ok")) {
-                    JSONObject res = root.optJSONObject("result");
-                    if (res != null) {
-                        BOT_USERNAME = res.optString("username", "");
-                        STATUS = "Connected (@" + BOT_USERNAME + ")";
-                        LogManager.log("TELEGRAM", "Connected as @" + BOT_USERNAME);
-                    }
+                if (root.optBoolean("ok") && root.has("result")) {
+                    BOT_USERNAME = root.getJSONObject("result").optString("username", "");
+                    STATUS = "Connected (@" + BOT_USERNAME + ")";
+                    LogManager.log("TELEGRAM", "Connected as @" + BOT_USERNAME);
                 }
             }
-        } catch (Exception e) {
-            LogManager.log("TELEGRAM", "Verify warning: " + e.getMessage());
-        }
+        } catch (Exception ignored) {}
     }
 
     private void handleUpdate(RaazConfig config, JSONObject upd) {
@@ -145,18 +117,13 @@ public class TelegramClient {
                 String cbId = cb.optString("id", "");
                 String data = cb.optString("data", "");
                 JSONObject msgObj = cb.optJSONObject("message");
-                String chatId = "";
-                long messageId = 0;
-                if (msgObj != null && msgObj.has("chat")) {
-                    chatId = String.valueOf(msgObj.getJSONObject("chat").getLong("id"));
-                    messageId = msgObj.optLong("message_id", 0);
-                } else if (cb.has("from")) {
-                    chatId = String.valueOf(cb.getJSONObject("from").getLong("id"));
-                }
+                String chatId = (msgObj != null && msgObj.has("chat"))
+                        ? String.valueOf(msgObj.getJSONObject("chat").getLong("id"))
+                        : String.valueOf(cb.getJSONObject("from").getLong("id"));
+                long messageId = msgObj != null ? msgObj.optLong("message_id", 0) : 0;
 
-                answerCallback(config.telegramBotToken, cbId, "Opening...");
+                answerCallback(config.telegramBotToken, cbId, "OK");
                 if (!SecurityEngine.isAuthorizedTelegramUser(config, chatId)) return;
-                LogManager.log("TELEGRAM", "Inline Click: " + data);
                 handleAction(config, chatId, messageId, data);
                 return;
             }
@@ -168,45 +135,31 @@ public class TelegramClient {
                     sendMessage(config.telegramBotToken, chatId, "Unauthorized user.", null);
                     return;
                 }
-
-                // Handle Direct Video Upload
                 if (msg.has("video")) {
                     JSONObject vid = msg.getJSONObject("video");
-                    String fileId = vid.getString("file_id");
-                    String fileName = vid.optString("file_name", "tg_video_" + System.currentTimeMillis() + ".mp4");
-                    handleTelegramMediaUpload(config, chatId, fileId, fileName, "video");
+                    handleTelegramMediaUpload(config, chatId, vid.getString("file_id"),
+                            vid.optString("file_name", "tg_video_" + System.currentTimeMillis() + ".mp4"), "video");
                     return;
                 }
-
-                // Handle Direct Photo Upload
                 if (msg.has("photo")) {
                     JSONArray photos = msg.getJSONArray("photo");
                     if (photos.length() > 0) {
-                        JSONObject best = photos.getJSONObject(photos.length() - 1);
-                        String fileId = best.getString("file_id");
-                        String fileName = "tg_photo_" + System.currentTimeMillis() + ".jpg";
-                        handleTelegramMediaUpload(config, chatId, fileId, fileName, "image");
+                        handleTelegramMediaUpload(config, chatId, photos.getJSONObject(photos.length() - 1).getString("file_id"),
+                                "tg_photo_" + System.currentTimeMillis() + ".jpg", "image");
                         return;
                     }
                 }
-
-                // Handle Direct Document / APK / Video / Image Upload
                 if (msg.has("document")) {
                     JSONObject doc = msg.getJSONObject("document");
-                    String fileId = doc.getString("file_id");
-                    String fileName = doc.optString("file_name", "tg_doc_" + System.currentTimeMillis());
-                    handleTelegramDocumentUpload(config, chatId, fileId, fileName);
+                    handleTelegramDocumentUpload(config, chatId, doc.getString("file_id"),
+                            doc.optString("file_name", "tg_doc_" + System.currentTimeMillis()));
                     return;
                 }
-
                 String text = msg.optString("text", "").trim();
-                if (!text.isEmpty()) {
-                    LogManager.log("TELEGRAM", "CMD: " + text);
-                    handleTextCommand(config, chatId, text);
-                }
+                if (!text.isEmpty()) handleTextCommand(config, chatId, text);
             }
         } catch (Exception e) {
-            LogManager.log("TELEGRAM", "Update handle error: " + e.getMessage());
+            LogManager.log("TELEGRAM", "Update error: " + e.getMessage());
         }
     }
 
@@ -218,91 +171,85 @@ public class TelegramClient {
             handleAction(config, chatId, 0, "menu_main");
         } else if (cmd.equals("/server")) {
             handleAction(config, chatId, 0, "menu_server");
-        } else if (cmd.equals("/status")) {
-            handleAction(config, chatId, 0, "srv_status");
-        } else if (cmd.equals("/logs")) {
-            handleAction(config, chatId, 0, "srv_logs");
-        } else if (cmd.equals("/config")) {
-            handleAction(config, chatId, 0, "menu_config");
-        } else if (cmd.equals("/files")) {
-            handleAction(config, chatId, 0, "menu_files");
-        } else if (cmd.equals("/restart")) {
-            handleAction(config, chatId, 0, "srv_restart");
+        } else if (cmd.equals("/compiler")) {
+            handleAction(config, chatId, 0, "menu_compiler");
+        } else if (cmd.equals("/setup_compiler")) {
+            String url = parts.length >= 2 ? parts[1].trim() : "";
+            sendMessage(config.telegramBotToken, chatId, "Downloading on-device compiler toolchain (ecj + d8 + apksigner + android.jar)...", null);
+            String res = ToolchainManager.downloadAndInstallToolchain(context, url);
+            sendMessage(config.telegramBotToken, chatId, res, buildCompilerMenu());
+        } else if (cmd.equals("/compile")) {
+            String appName = parts.length >= 2 ? parts[1].trim() : "RaazDemoApp";
+            String pkgName = parts.length >= 3 ? parts[2].trim() : "com.raaz." + appName.toLowerCase().replaceAll("[^a-z0-9]", "");
+            runOnDeviceCompile(config, chatId, appName, pkgName);
         } else if (cmd.equals("/video")) {
-            if (parts.length < 2) {
-                sendMessage(config.telegramBotToken, chatId,
-                        "Usage:\n/video https://example.com/video.mp4\n\nYa direct Telegram me koi bhi Video send kar do!", buildMediaMenu());
-            } else {
-                String url = parts[1].trim();
-                MediaManager.openMedia(context, "video", url, "Remote Video Stream", "");
-                sendMessage(config.telegramBotToken, chatId,
-                        "Playing Video URL on device:\n" + url, buildMediaMenu());
+            if (parts.length < 2) sendMessage(config.telegramBotToken, chatId, "Usage: /video https://.../video.mp4 (or send video directly)", buildMediaMenu());
+            else {
+                MediaManager.openMedia(context, "video", parts[1].trim(), "Remote Video", "");
+                sendMessage(config.telegramBotToken, chatId, "Playing Video URL on device:\n" + parts[1].trim(), buildMediaMenu());
             }
         } else if (cmd.equals("/image")) {
-            if (parts.length < 2) {
-                sendMessage(config.telegramBotToken, chatId,
-                        "Usage:\n/image https://example.com/pic.jpg\n\nYa direct Telegram me koi bhi Photo send kar do!", buildMediaMenu());
-            } else {
-                String url = parts[1].trim();
-                MediaManager.openMedia(context, "image", url, "Remote Image", "");
-                sendMessage(config.telegramBotToken, chatId,
-                        "Displaying Image URL on device:\n" + url, buildMediaMenu());
+            if (parts.length < 2) sendMessage(config.telegramBotToken, chatId, "Usage: /image https://.../pic.jpg (or send photo directly)", buildMediaMenu());
+            else {
+                MediaManager.openMedia(context, "image", parts[1].trim(), "Remote Image", "");
+                sendMessage(config.telegramBotToken, chatId, "Showing Image URL on device:\n" + parts[1].trim(), buildMediaMenu());
             }
         } else if (cmd.equals("/update")) {
-            if (parts.length < 2) {
-                handleAction(config, chatId, 0, "menu_update");
-            } else {
-                String url = parts[1].trim();
-                sendMessage(config.telegramBotToken, chatId, "Downloading APK update...\n" + url, null);
-                String res = UpdateManager.downloadAndInstallApk(context, url, "update_" + System.currentTimeMillis() + ".apk");
-                sendMessage(config.telegramBotToken, chatId, res, buildUpdateMenu());
+            if (parts.length < 2) handleAction(config, chatId, 0, "menu_update");
+            else {
+                sendMessage(config.telegramBotToken, chatId, "Downloading APK...", null);
+                sendMessage(config.telegramBotToken, chatId, UpdateManager.downloadAndInstallApk(context, parts[1].trim(), "update_" + System.currentTimeMillis() + ".apk"), buildUpdateMenu());
             }
         } else if (cmd.equals("/setport") && parts.length >= 2) {
             try {
-                int newPort = Integer.parseInt(parts[1].trim());
-                if (newPort > 1024 && newPort < 65535) {
-                    config.serverPort = newPort;
+                int p = Integer.parseInt(parts[1].trim());
+                if (p > 1024 && p < 65535) {
+                    config.serverPort = p;
                     config.save(context);
-                    sendMessage(config.telegramBotToken, chatId, "Port updated to " + newPort + ". Restarting server...", null);
+                    sendMessage(config.telegramBotToken, chatId, "Port changed to " + p + ". Restarting...", null);
                     RAAZSDK.restart(context);
-                } else {
-                    sendMessage(config.telegramBotToken, chatId, "Port must be between 1025 and 65534.", null);
                 }
-            } catch (Exception e) {
-                sendMessage(config.telegramBotToken, chatId, "Invalid port number.", null);
-            }
-        } else if (cmd.equals("/setboot") && parts.length >= 2) {
-            config.autoStartOnBoot = "on".equalsIgnoreCase(parts[1]) || "true".equalsIgnoreCase(parts[1]);
-            config.save(context);
-            sendMessage(config.telegramBotToken, chatId, "Auto Start on Boot: " + config.autoStartOnBoot, buildConfigMenu());
-        } else if (cmd.equals("/setauth")) {
-            config.authorizedChatIds = parts.length >= 2 ? text.substring(8).trim() : "";
-            config.save(context);
-            sendMessage(config.telegramBotToken, chatId, "Authorized Chat IDs updated.", buildConfigMenu());
+            } catch (Exception ignored) {}
         } else if (cmd.equals("/setkv") && parts.length >= 3) {
             config.setKv(parts[1].trim(), parts[2].trim());
             config.save(context);
-            sendMessage(config.telegramBotToken, chatId, "Saved Remote Flag:\n" + parts[1] + " = " + parts[2], buildConfigMenu());
-        } else if (cmd.equals("/getkv")) {
-            sendMessage(config.telegramBotToken, chatId, "Remote KV Flags:\n" + config.remoteKvJson, buildConfigMenu());
-        } else if (cmd.equals("/setgithub")) {
-            String[] gh = text.split("\\s+");
-            if (gh.length >= 4) {
-                config.githubRepo = gh[1].trim();
-                config.githubWorkflow = gh[2].trim();
-                config.githubToken = gh[3].trim();
-                config.save(context);
-                sendMessage(config.telegramBotToken, chatId, "GitHub Cloud Build configured for " + config.githubRepo, buildUpdateMenu());
-            } else {
-                sendMessage(config.telegramBotToken, chatId, "Usage:\n/setgithub owner/repo build-apk.yml ghp_token", null);
-            }
+            sendMessage(config.telegramBotToken, chatId, "Saved KV: " + parts[1] + " = " + parts[2], buildConfigMenu());
         } else if (cmd.equals("/build")) {
-            String res = ConfigEngine.triggerGitHubCloudBuild(context);
-            sendMessage(config.telegramBotToken, chatId, res, buildUpdateMenu());
+            sendMessage(config.telegramBotToken, chatId, ConfigEngine.triggerGitHubCloudBuild(context), buildUpdateMenu());
         } else if (cmd.equals("/ping")) {
             sendMessage(config.telegramBotToken, chatId, "Pong! RAAZ SDK v" + RAAZSDK.VERSION + " | Uptime: " + RAAZSDK.getUptimeFormatted(), null);
         } else {
             handleAction(config, chatId, 0, "menu_help");
+        }
+    }
+
+    private void runOnDeviceCompile(RaazConfig config, String chatId, String appName, String pkgName) {
+        if (!ToolchainManager.isToolchainReady(context)) {
+            sendMessage(config.telegramBotToken, chatId, "Toolchain not installed yet! Auto-downloading first...", null);
+            String setupRes = ToolchainManager.downloadAndInstallToolchain(context, "");
+            if (!ToolchainManager.isToolchainReady(context)) {
+                sendMessage(config.telegramBotToken, chatId, setupRes, buildCompilerMenu());
+                return;
+            }
+        }
+        sendMessage(config.telegramBotToken, chatId, "Compiling '" + appName + "' (" + pkgName + ") on Android...\nPipeline: aapt2 -> ecj -> d8 -> apksigner", null);
+        try {
+            File proj = new File(StorageManager.getProjectsDir(context), StorageManager.sanitizeFileName(appName));
+            if (!new File(proj, "AndroidManifest.xml").exists()) {
+                proj = ApkCompilerEngine.createTemplateProject(context, appName, pkgName);
+            }
+            ApkCompilerEngine.CompileResult cr = ApkCompilerEngine.compileProject(context, proj);
+            if (cr.success && cr.signedApk != null) {
+                String rel = StorageManager.getRelativePath(context, cr.signedApk);
+                String lanUrl = RAAZSDK.getLocalUrl() + "/api/download?path=" + urlEncodeSafe(rel) + "&dl=1";
+                UpdateManager.installApk(context, cr.signedApk);
+                sendMessage(config.telegramBotToken, chatId, cr.log + "\n\nLAN APK: " + lanUrl + "\nPhone installer triggered!", buildCompilerMenu());
+                sendDocument(config.telegramBotToken, chatId, cr.signedApk, "Compiled by RAAZ SDK On-Device Compiler");
+            } else {
+                sendMessage(config.telegramBotToken, chatId, cr.log, buildCompilerMenu());
+            }
+        } catch (Exception e) {
+            sendMessage(config.telegramBotToken, chatId, "Compile error: " + e.getMessage(), buildCompilerMenu());
         }
     }
 
@@ -312,165 +259,97 @@ public class TelegramClient {
             String text = "RAAZ Always-On SDK v" + RAAZSDK.VERSION + "\n\n"
                     + "Status: " + (RAAZSDK.isRunning() ? "Online" : "Offline") + "\n"
                     + "Server: " + url + "\n"
-                    + "File Manager: " + url + "/files\n"
-                    + "Uptime: " + RAAZSDK.getUptimeFormatted() + "\n\n"
-                    + "Select a panel below:";
+                    + "Files: " + url + "/files\n"
+                    + "APK Compiler: " + (ToolchainManager.isToolchainReady(context) ? "READY" : "Tap APK Compiler to Setup") + "\n\n"
+                    + "Choose a panel:";
             sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildMainMenu());
         } else if ("menu_server".equals(action)) {
             String text = "Server Control Panel\n\n"
-                    + "Dashboard: " + url + "\n"
-                    + "File Manager: " + url + "/files\n"
-                    + "Media Player: " + url + "/media\n"
-                    + "Status API: " + url + "/api/status\n"
-                    + "Clients: " + RAAZSDK.getConnectedClientsCount() + " | Uptime: " + RAAZSDK.getUptimeFormatted();
+                    + "Dashboard: " + url + "\nFiles: " + url + "/files\nMedia: " + url + "/media\nCompiler: " + url + "/compiler\n"
+                    + "Uptime: " + RAAZSDK.getUptimeFormatted() + " | Clients: " + RAAZSDK.getConnectedClientsCount();
             sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildServerMenu());
         } else if ("srv_status".equals(action)) {
-            String text = "Live Server Status\n\n"
-                    + "State: " + (RAAZSDK.isRunning() ? "Running" : "Stopped") + "\n"
-                    + "Local IP: " + NetworkManager.getLocalIpAddress() + "\n"
-                    + "Port: " + config.serverPort + "\n"
-                    + "Uptime: " + RAAZSDK.getUptimeFormatted() + "\n"
-                    + "Clients: " + RAAZSDK.getConnectedClientsCount() + "\n"
-                    + "Requests: " + RAAZSDK.getTotalRequestsCount() + "\n"
-                    + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ")";
+            String text = "Live Status\nState: " + (RAAZSDK.isRunning() ? "Running" : "Stopped")
+                    + "\nIP: " + NetworkManager.getLocalIpAddress() + ":" + config.serverPort
+                    + "\nUptime: " + RAAZSDK.getUptimeFormatted()
+                    + "\nRequests: " + RAAZSDK.getTotalRequestsCount()
+                    + "\nDevice: " + Build.MANUFACTURER + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ")";
             sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildServerMenu());
         } else if ("srv_logs".equals(action)) {
             String logs = LogManager.getLogsAsText(15);
             if (logs.length() > 3400) logs = logs.substring(0, 3400);
-            sendOrEdit(config.telegramBotToken, chatId, msgId, "Live SDK Logs:\n\n" + logs, buildServerMenu());
+            sendOrEdit(config.telegramBotToken, chatId, msgId, "Live Logs:\n\n" + logs, buildServerMenu());
         } else if ("srv_restart".equals(action)) {
-            sendOrEdit(config.telegramBotToken, chatId, msgId, "Restarting RAAZ Always-On Server...", buildServerMenu());
-            new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    sleepQuietly(700);
-                    RAAZSDK.restart(context);
-                }
-            }).start();
+            sendOrEdit(config.telegramBotToken, chatId, msgId, "Restarting RAAZ Server...", buildServerMenu());
+            new Thread(new Runnable() { @Override public void run() { sleepQuietly(600); RAAZSDK.restart(context); } }).start();
+        } else if ("menu_compiler".equals(action)) {
+            String text = ToolchainManager.getStatusReport(context)
+                    + "\n\nWeb Compiler: " + url + "/compiler\nQuick Build Command:\n/compile MyApp com.raaz.myapp";
+            sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildCompilerMenu());
+        } else if ("comp_setup".equals(action)) {
+            sendOrEdit(config.telegramBotToken, chatId, msgId, "Downloading toolchain (ecj + d8 + apksigner + android.jar)... please wait ~20-40s", buildCompilerMenu());
+            String res = ToolchainManager.downloadAndInstallToolchain(context, "");
+            sendMessage(config.telegramBotToken, chatId, res, buildCompilerMenu());
+        } else if ("comp_quick".equals(action)) {
+            runOnDeviceCompile(config, chatId, "RaazSampleApp", "com.raaz.sampleapp");
         } else if ("menu_files".equals(action)) {
-            String text = "Local Network File Manager\n\n"
-                    + "Open in Browser (Same Wi-Fi/Hotspot):\n" + url + "/files\n\n"
-                    + "Upload, Download, Stream Videos, Preview Images, Create/Delete folders directly on LAN.";
-            sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildFilesMenu());
+            sendOrEdit(config.telegramBotToken, chatId, msgId, "LAN File Manager:\n" + url + "/files\n\nBrowse, upload, download, edit projects/ or stream videos on LAN.", buildFilesMenu());
         } else if ("files_list".equals(action)) {
-            String listing = buildFolderSummary(StorageManager.getRootDir(context));
-            sendOrEdit(config.telegramBotToken, chatId, msgId, "Storage Files:\n\n" + listing + "\nWeb UI: " + url + "/files", buildFilesMenu());
-        } else if ("files_media".equals(action)) {
-            String listing = buildFolderSummary(StorageManager.getMediaDir(context));
-            sendOrEdit(config.telegramBotToken, chatId, msgId, "Media Folder:\n\n" + listing + "\nPlayer: " + url + "/media", buildFilesMenu());
+            sendOrEdit(config.telegramBotToken, chatId, msgId, "Storage:\n" + buildFolderSummary(StorageManager.getRootDir(context)), buildFilesMenu());
+        } else if ("files_projects".equals(action)) {
+            sendOrEdit(config.telegramBotToken, chatId, msgId, "Compiler Projects:\n" + buildFolderSummary(StorageManager.getProjectsDir(context)), buildFilesMenu());
         } else if ("menu_media".equals(action)) {
-            String text = "Media & Video Control\n\n"
-                    + "1. Send any Video or Photo directly in this chat -> Auto-saved & played on phone!\n"
-                    + "2. Play URL: /video https://.../file.mp4\n"
-                    + "3. Show Image: /image https://.../pic.jpg\n"
-                    + "4. LAN Player: " + url + "/media";
-            sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildMediaMenu());
+            sendOrEdit(config.telegramBotToken, chatId, msgId, "Media Control\n• Direct Video/Photo bhejo chat me\n• /video <url>\n• /image <url>\n• LAN Player: " + url + "/media", buildMediaMenu());
         } else if ("media_latest".equals(action)) {
-            if (MediaManager.LAST_MEDIA_SOURCE == null || MediaManager.LAST_MEDIA_SOURCE.isEmpty()) {
-                sendOrEdit(config.telegramBotToken, chatId, msgId, "No media played yet. Send a video/photo or use /video <url>", buildMediaMenu());
-            } else {
-                MediaManager.openMedia(context, MediaManager.LAST_MEDIA_TYPE,
-                        MediaManager.LAST_MEDIA_SOURCE, MediaManager.LAST_MEDIA_TITLE, MediaManager.LAST_MEDIA_LAN_PATH);
-                sendOrEdit(config.telegramBotToken, chatId, msgId, "Re-launched latest media on phone:\n" + MediaManager.LAST_MEDIA_TITLE, buildMediaMenu());
+            if (MediaManager.LAST_MEDIA_SOURCE.isEmpty()) sendOrEdit(config.telegramBotToken, chatId, msgId, "No media yet.", buildMediaMenu());
+            else {
+                MediaManager.openMedia(context, MediaManager.LAST_MEDIA_TYPE, MediaManager.LAST_MEDIA_SOURCE, MediaManager.LAST_MEDIA_TITLE, MediaManager.LAST_MEDIA_LAN_PATH);
+                sendOrEdit(config.telegramBotToken, chatId, msgId, "Launched: " + MediaManager.LAST_MEDIA_TITLE, buildMediaMenu());
             }
         } else if ("menu_update".equals(action)) {
-            File latestApk = UpdateManager.getLatestLocalApk(context);
-            String text = "In-App Update System\n\n"
-                    + "Current Version: v" + RAAZSDK.VERSION + "\n"
-                    + "Latest Local APK: " + (latestApk != null ? latestApk.getName() + " (" + StorageManager.formatSize(latestApk.length()) + ")" : "None") + "\n\n"
-                    + "Update Options:\n"
-                    + "• Send any .apk file directly in Telegram chat\n"
-                    + "• Or send: /update https://your-link/app.apk";
-            sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildUpdateMenu());
-        } else if ("upd_check".equals(action)) {
-            String info = UpdateManager.checkUpdateSync(context);
-            sendOrEdit(config.telegramBotToken, chatId, msgId, info, buildUpdateMenu());
-        } else if ("upd_install".equals(action)) {
             File latest = UpdateManager.getLatestLocalApk(context);
-            String res = UpdateManager.installApk(context, latest);
-            sendOrEdit(config.telegramBotToken, chatId, msgId, res, buildUpdateMenu());
+            sendOrEdit(config.telegramBotToken, chatId, msgId, "In-App Update\nLatest APK: " + (latest != null ? latest.getName() : "None") + "\nSend any .apk here or /update <url>", buildUpdateMenu());
+        } else if ("upd_install".equals(action)) {
+            sendOrEdit(config.telegramBotToken, chatId, msgId, UpdateManager.installApk(context, UpdateManager.getLatestLocalApk(context)), buildUpdateMenu());
         } else if ("upd_build".equals(action)) {
-            String res = ConfigEngine.triggerGitHubCloudBuild(context);
-            sendOrEdit(config.telegramBotToken, chatId, msgId, res, buildUpdateMenu());
+            sendOrEdit(config.telegramBotToken, chatId, msgId, ConfigEngine.triggerGitHubCloudBuild(context), buildUpdateMenu());
         } else if ("menu_config".equals(action)) {
-            String text = "Remote SDK Configuration\n\n"
-                    + "Port: " + config.serverPort + "\n"
-                    + "Auto-Boot: " + config.autoStartOnBoot + "\n"
-                    + "Supabase: " + ConfigEngine.getLastSyncStatus() + "\n"
-                    + "GitHub Repo: " + (config.githubRepo.isEmpty() ? "Not set" : config.githubRepo) + "\n"
-                    + "KV Flags: " + config.remoteKvJson + "\n\n"
-                    + "Manage Live:\n/setport 8080\n/setboot on\n/setkv key value\n/setgithub owner/repo build-apk.yml token";
-            sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildConfigMenu());
+            sendOrEdit(config.telegramBotToken, chatId, msgId, "Config\nPort: " + config.serverPort + "\nAuto-Boot: " + config.autoStartOnBoot + "\nKV: " + config.remoteKvJson, buildConfigMenu());
         } else if ("cfg_boot".equals(action)) {
             config.autoStartOnBoot = !config.autoStartOnBoot;
             config.save(context);
             handleAction(config, chatId, msgId, "menu_config");
-        } else if ("cfg_supa".equals(action)) {
-            ConfigEngine.syncRemoteConfigAsync(context);
-            sendOrEdit(config.telegramBotToken, chatId, msgId, "Supabase sync triggered!\nStatus: " + ConfigEngine.getLastSyncStatus(), buildConfigMenu());
         } else {
-            String help = "RAAZ SDK v" + RAAZSDK.VERSION + " Commands:\n\n"
-                    + "/start - Main Interactive Panel\n"
-                    + "/server - Grouped Server Controls\n"
-                    + "/files - LAN File Manager\n"
-                    + "/video <url> - Play Video on Phone\n"
-                    + "/image <url> - Show Image on Phone\n"
-                    + "/update <apk_url> - Download & Install APK\n"
-                    + "/setport <port> - Change Port Live\n"
-                    + "/setkv <key> <val> - Set Remote App Flag\n"
-                    + "/build - Trigger Cloud APK Build\n\n"
-                    + "Tip: Direct Video, Photo ya APK file bhejo — auto-handle ho jayega!";
+            String help = "RAAZ SDK v" + RAAZSDK.VERSION + " Commands:\n"
+                    + "/start - Main Panel\n/server - Server Controls\n/compiler - On-Device APK Compiler\n"
+                    + "/setup_compiler - Download aapt2+ecj+d8+apksigner\n/compile <Name> <pkg> - Build Signed APK on Phone\n"
+                    + "/video <url> | /image <url>\n/update <apk_url> | Direct .apk upload\n/setport <port> | /setkv <k> <v>";
             sendOrEdit(config.telegramBotToken, chatId, msgId, help, buildMainMenu());
         }
     }
 
     private void handleTelegramMediaUpload(RaazConfig config, String chatId, String fileId, String fileName, String type) {
-        sendMessage(config.telegramBotToken, chatId, "Receiving " + type + ": " + fileName + "...", null);
+        sendMessage(config.telegramBotToken, chatId, "Downloading " + type + "...", null);
         File out = downloadTelegramFile(config.telegramBotToken, fileId, StorageManager.getMediaDir(context), fileName);
-        if (out == null) {
-            sendMessage(config.telegramBotToken, chatId, "Failed to download " + type + " (Telegram Bot API max direct file limit is 20MB; for bigger files use /video <url>).", buildMediaMenu());
-            return;
-        }
+        if (out == null) { sendMessage(config.telegramBotToken, chatId, "Download failed (max 20MB via direct Bot API).", buildMediaMenu()); return; }
         MediaManager.openLocalMediaFile(context, out);
-        String rel = StorageManager.getRelativePath(context, out);
-        String lanUrl = RAAZSDK.getLocalUrl() + "/api/download?path=" + urlEncodeSafe(rel);
-        sendMessage(config.telegramBotToken, chatId,
-                "Saved & Opened on Phone!\nFile: " + out.getName()
-                        + "\nSize: " + StorageManager.formatSize(out.length())
-                        + "\nLAN URL: " + lanUrl
-                        + "\nWeb Player: " + RAAZSDK.getLocalUrl() + "/media",
-                buildMediaMenu());
+        sendMessage(config.telegramBotToken, chatId, "Saved & Playing: " + out.getName() + "\nWeb: " + RAAZSDK.getLocalUrl() + "/media", buildMediaMenu());
     }
 
     private void handleTelegramDocumentUpload(RaazConfig config, String chatId, String fileId, String fileName) {
         String lower = fileName.toLowerCase();
         if (lower.endsWith(".apk")) {
-            sendMessage(config.telegramBotToken, chatId, "Downloading APK Update: " + fileName + "...", null);
+            sendMessage(config.telegramBotToken, chatId, "Downloading APK: " + fileName, null);
             File out = downloadTelegramFile(config.telegramBotToken, fileId, StorageManager.getUpdatesDir(context), fileName);
-            if (out == null) {
-                sendMessage(config.telegramBotToken, chatId, "APK download failed (if >20MB use /update <direct_apk_url>).", buildUpdateMenu());
-                return;
-            }
-            String res = UpdateManager.installApk(context, out);
-            sendMessage(config.telegramBotToken, chatId, res, buildUpdateMenu());
+            if (out == null) { sendMessage(config.telegramBotToken, chatId, "Download failed.", buildUpdateMenu()); return; }
+            sendMessage(config.telegramBotToken, chatId, UpdateManager.installApk(context, out), buildUpdateMenu());
         } else if (StorageManager.isVideoFile(lower)) {
             handleTelegramMediaUpload(config, chatId, fileId, fileName, "video");
         } else if (StorageManager.isImageFile(lower)) {
             handleTelegramMediaUpload(config, chatId, fileId, fileName, "image");
         } else {
-            sendMessage(config.telegramBotToken, chatId, "Saving file to LAN storage: " + fileName + "...", null);
             File out = downloadTelegramFile(config.telegramBotToken, fileId, StorageManager.getUploadsDir(context), fileName);
-            if (out == null) {
-                sendMessage(config.telegramBotToken, chatId, "File download failed.", buildFilesMenu());
-                return;
-            }
-            String rel = StorageManager.getRelativePath(context, out);
-            String lanUrl = RAAZSDK.getLocalUrl() + "/api/download?path=" + urlEncodeSafe(rel) + "&dl=1";
-            sendMessage(config.telegramBotToken, chatId,
-                    "File Saved!\nName: " + out.getName()
-                            + "\nSize: " + StorageManager.formatSize(out.length())
-                            + "\nLAN Link: " + lanUrl,
-                    buildFilesMenu());
+            sendMessage(config.telegramBotToken, chatId, out != null ? "Saved to uploads/: " + out.getName() : "Upload failed.", buildFilesMenu());
         }
     }
 
@@ -480,9 +359,7 @@ public class TelegramClient {
             if (metaRaw == null) return null;
             JSONObject meta = new JSONObject(metaRaw);
             if (!meta.optBoolean("ok")) return null;
-            String filePath = meta.getJSONObject("result").getString("file_path");
-            String dlUrl = "https://api.telegram.org/file/bot" + token + "/" + filePath;
-
+            String dlUrl = "https://api.telegram.org/file/bot" + token + "/" + meta.getJSONObject("result").getString("file_path");
             File outFile = new File(destDir, StorageManager.sanitizeFileName(fileName));
             HttpURLConnection conn = (HttpURLConnection) new URL(dlUrl).openConnection();
             conn.setConnectTimeout(15000);
@@ -492,15 +369,37 @@ public class TelegramClient {
             byte[] buf = new byte[16384];
             int len;
             while ((len = in.read(buf)) != -1) fos.write(buf, 0, len);
-            fos.flush();
-            fos.close();
-            in.close();
-            conn.disconnect();
-            LogManager.log("TELEGRAM", "Downloaded: " + outFile.getName());
+            fos.close(); in.close(); conn.disconnect();
             return outFile;
+        } catch (Exception e) { return null; }
+    }
+
+    private void sendDocument(String token, String chatId, File file, String caption) {
+        try {
+            String boundary = "----RaazBoundary" + System.currentTimeMillis();
+            HttpURLConnection conn = (HttpURLConnection) new URL("https://api.telegram.org/bot" + token + "/sendDocument").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(60000);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            OutputStream os = conn.getOutputStream();
+            String head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n" + chatId + "\r\n"
+                    + "--" + boundary + "\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n" + caption + "\r\n"
+                    + "--" + boundary + "\r\nContent-Disposition: form-data; name=\"document\"; filename=\"" + file.getName() + "\"\r\n"
+                    + "Content-Type: application/octet-stream\r\n\r\n";
+            os.write(head.getBytes(StandardCharsets.UTF_8));
+            FileInputStream fis = new FileInputStream(file);
+            byte[] buf = new byte[16384];
+            int r;
+            while ((r = fis.read(buf)) != -1) os.write(buf, 0, r);
+            fis.close();
+            os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+            os.flush(); os.close();
+            conn.getResponseCode();
+            conn.disconnect();
         } catch (Exception e) {
-            LogManager.log("TELEGRAM", "File download error: " + e.getMessage());
-            return null;
+            LogManager.log("TELEGRAM", "sendDocument error: " + e.getMessage());
         }
     }
 
@@ -508,23 +407,18 @@ public class TelegramClient {
         File[] files = dir.listFiles();
         if (files == null || files.length == 0) return "(Empty)";
         StringBuilder sb = new StringBuilder();
-        int max = Math.min(files.length, 20);
-        for (int i = 0; i < max; i++) {
+        for (int i = 0; i < Math.min(files.length, 20); i++) {
             File f = files[i];
-            sb.append(f.isDirectory() ? "[DIR] " : "• ")
-                    .append(f.getName())
-                    .append(f.isDirectory() ? "" : " (" + StorageManager.formatSize(f.length()) + ")")
-                    .append("\n");
+            sb.append(f.isDirectory() ? "[DIR] " : "• ").append(f.getName()).append("\n");
         }
-        if (files.length > 20) sb.append("...and ").append(files.length - 20).append(" more\n");
         return sb.toString();
     }
 
     private JSONObject buildMainMenu() {
         return keyboard(
-                row(btn("Server Panel", "menu_server"), btn("File Manager", "menu_files")),
-                row(btn("Media / Video", "menu_media"), btn("App Update", "menu_update")),
-                row(btn("Remote Config", "menu_config"), btn("Help", "menu_help"))
+                row(btn("Server Panel", "menu_server"), btn("APK Compiler", "menu_compiler")),
+                row(btn("File Manager", "menu_files"), btn("Media / Video", "menu_media")),
+                row(btn("App Update", "menu_update"), btn("Remote Config", "menu_config"))
         );
     }
 
@@ -536,159 +430,93 @@ public class TelegramClient {
         );
     }
 
-    private JSONObject buildFilesMenu() {
+    private JSONObject buildCompilerMenu() {
         return keyboard(
-                row(btn("List Storage", "files_list"), btn("Media Folder", "files_media")),
-                row(btn("Back to Menu", "menu_main"))
+                row(btn("Setup Toolchain", "comp_setup"), btn("Build Sample APK", "comp_quick")),
+                row(btn("List Projects", "files_projects"), btn("Back to Menu", "menu_main"))
         );
+    }
+
+    private JSONObject buildFilesMenu() {
+        return keyboard(row(btn("List Storage", "files_list"), btn("Projects", "files_projects")), row(btn("Back to Menu", "menu_main")));
     }
 
     private JSONObject buildMediaMenu() {
-        return keyboard(
-                row(btn("Play Latest on Phone", "media_latest"), btn("Media Folder", "files_media")),
-                row(btn("Back to Menu", "menu_main"))
-        );
+        return keyboard(row(btn("Play Latest", "media_latest"), btn("Back to Menu", "menu_main")));
     }
 
     private JSONObject buildUpdateMenu() {
-        return keyboard(
-                row(btn("Check Update", "upd_check"), btn("Install Latest APK", "upd_install")),
-                row(btn("Trigger Cloud Build", "upd_build"), btn("Back to Menu", "menu_main"))
-        );
+        return keyboard(row(btn("Install Latest APK", "upd_install"), btn("Cloud Build", "upd_build")), row(btn("Back to Menu", "menu_main")));
     }
 
     private JSONObject buildConfigMenu() {
-        return keyboard(
-                row(btn("Toggle Auto-Boot", "cfg_boot"), btn("Sync Supabase", "cfg_supa")),
-                row(btn("Server Panel", "menu_server"), btn("Back to Menu", "menu_main"))
-        );
+        return keyboard(row(btn("Toggle Auto-Boot", "cfg_boot"), btn("Back to Menu", "menu_main")));
     }
 
     private JSONObject keyboard(JSONArray... rows) {
-        try {
-            JSONArray arr = new JSONArray();
-            for (JSONArray r : rows) arr.put(r);
-            JSONObject m = new JSONObject();
-            m.put("inline_keyboard", arr);
-            return m;
-        } catch (Exception e) {
-            return null;
-        }
+        try { JSONArray a = new JSONArray(); for (JSONArray r : rows) a.put(r); JSONObject m = new JSONObject(); m.put("inline_keyboard", a); return m; } catch (Exception e) { return null; }
     }
+    private JSONArray row(JSONObject... bs) { JSONArray r = new JSONArray(); for (JSONObject b : bs) r.put(b); return r; }
+    private JSONObject btn(String t, String d) { try { JSONObject o = new JSONObject(); o.put("text", t); o.put("callback_data", d); return o; } catch (Exception e) { return new JSONObject(); } }
 
-    private JSONArray row(JSONObject... buttons) {
-        JSONArray r = new JSONArray();
-        for (JSONObject b : buttons) r.put(b);
-        return r;
-    }
-
-    private JSONObject btn(String text, String data) {
-        try {
-            JSONObject o = new JSONObject();
-            o.put("text", text);
-            o.put("callback_data", data);
-            return o;
-        } catch (Exception e) {
-            return new JSONObject();
-        }
-    }
-
-    private void sendOrEdit(String token, String chatId, long messageId, String text, JSONObject markup) {
-        if (messageId > 0) {
-            boolean edited = editMessage(token, chatId, messageId, text, markup);
-            if (edited) return;
-        }
+    private void sendOrEdit(String token, String chatId, long msgId, String text, JSONObject markup) {
+        if (msgId > 0 && editMessage(token, chatId, msgId, text, markup)) return;
         sendMessage(token, chatId, text, markup);
     }
 
-    private boolean editMessage(String token, String chatId, long messageId, String text, JSONObject markup) {
+    private boolean editMessage(String token, String chatId, long msgId, String text, JSONObject markup) {
         try {
-            JSONObject payload = new JSONObject();
-            payload.put("chat_id", chatId);
-            payload.put("message_id", messageId);
-            payload.put("text", text);
-            if (markup != null) payload.put("reply_markup", markup);
-            int code = httpPostJson("https://api.telegram.org/bot" + token + "/editMessageText", payload.toString());
+            JSONObject p = new JSONObject();
+            p.put("chat_id", chatId); p.put("message_id", msgId); p.put("text", text);
+            if (markup != null) p.put("reply_markup", markup);
+            int code = httpPostJson("https://api.telegram.org/bot" + token + "/editMessageText", p.toString());
             return code >= 200 && code < 300;
-        } catch (Exception e) {
-            return false;
-        }
+        } catch (Exception e) { return false; }
     }
 
-    private void sendMessage(String token, String chatId, String text, JSONObject replyMarkup) {
+    private void sendMessage(String token, String chatId, String text, JSONObject markup) {
         try {
-            JSONObject payload = new JSONObject();
-            payload.put("chat_id", chatId);
-            payload.put("text", text);
-            if (replyMarkup != null) payload.put("reply_markup", replyMarkup);
-            httpPostJson("https://api.telegram.org/bot" + token + "/sendMessage", payload.toString());
-        } catch (Exception e) {
-            LogManager.log("TELEGRAM", "Send error: " + e.getMessage());
-        }
+            JSONObject p = new JSONObject();
+            p.put("chat_id", chatId); p.put("text", text);
+            if (markup != null) p.put("reply_markup", markup);
+            httpPostJson("https://api.telegram.org/bot" + token + "/sendMessage", p.toString());
+        } catch (Exception ignored) {}
     }
 
-    private void answerCallback(String token, String cbId, String toastText) {
+    private void answerCallback(String token, String cbId, String toast) {
         try {
-            JSONObject payload = new JSONObject();
-            payload.put("callback_query_id", cbId);
-            if (toastText != null && !toastText.isEmpty()) payload.put("text", toastText);
-            httpPostJson("https://api.telegram.org/bot" + token + "/answerCallbackQuery", payload.toString());
+            JSONObject p = new JSONObject();
+            p.put("callback_query_id", cbId); p.put("text", toast);
+            httpPostJson("https://api.telegram.org/bot" + token + "/answerCallbackQuery", p.toString());
         } catch (Exception ignored) {}
     }
 
     private String httpGet(String urlStr) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setConnectTimeout(10000);
-        conn.setReadTimeout(30000);
+        HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
+        c.setConnectTimeout(10000); c.setReadTimeout(30000);
         try {
-            int code = conn.getResponseCode();
-            InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
-            if (stream == null) return null;
-            BufferedReader br = new BufferedReader(new InputStreamReader(stream));
-            StringBuilder sb = new StringBuilder();
-            String line;
+            InputStream s = (c.getResponseCode() >= 200 && c.getResponseCode() < 300) ? c.getInputStream() : c.getErrorStream();
+            if (s == null) return null;
+            BufferedReader br = new BufferedReader(new InputStreamReader(s));
+            StringBuilder sb = new StringBuilder(); String line;
             while ((line = br.readLine()) != null) sb.append(line);
-            br.close();
-            return sb.toString();
-        } finally {
-            conn.disconnect();
-        }
+            br.close(); return sb.toString();
+        } finally { c.disconnect(); }
     }
 
     private int httpPostJson(String urlStr, String json) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setRequestMethod("POST");
-        conn.setDoOutput(true);
-        conn.setConnectTimeout(10000);
-        conn.setReadTimeout(12000);
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+        HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
+        c.setRequestMethod("POST"); c.setDoOutput(true);
+        c.setConnectTimeout(10000); c.setReadTimeout(12000);
+        c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
         try {
-            OutputStream os = conn.getOutputStream();
+            OutputStream os = c.getOutputStream();
             os.write(json.getBytes(StandardCharsets.UTF_8));
             os.close();
-            int code = conn.getResponseCode();
-            InputStream s = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
-            if (s != null) {
-                BufferedReader br = new BufferedReader(new InputStreamReader(s));
-                StringBuilder sb = new StringBuilder();
-                String line;
-                while ((line = br.readLine()) != null) sb.append(line);
-                br.close();
-                if (code >= 400 && !sb.toString().contains("message is not modified")) {
-                    LogManager.log("TELEGRAM", "API HTTP " + code + ": " + sb.toString());
-                }
-            }
-            return code;
-        } finally {
-            conn.disconnect();
-        }
+            return c.getResponseCode();
+        } finally { c.disconnect(); }
     }
 
-    private String urlEncodeSafe(String s) {
-        try { return URLEncoder.encode(s, "UTF-8"); } catch (Exception e) { return s; }
-    }
-
-    private void sleepQuietly(long ms) {
-        try { Thread.sleep(ms); } catch (InterruptedException ignored) {}
-    }
+    private String urlEncodeSafe(String s) { try { return URLEncoder.encode(s, "UTF-8"); } catch (Exception e) { return s; } }
+    private void sleepQuietly(long ms) { try { Thread.sleep(ms); } catch (InterruptedException ignored) {} }
 }

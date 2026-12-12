@@ -3,3 +3,6 @@ build/
 */build/
 local.properties
 .idea/
+toolchain_work/
+toolchain_stage/
+releases/raaz-toolchain.zip

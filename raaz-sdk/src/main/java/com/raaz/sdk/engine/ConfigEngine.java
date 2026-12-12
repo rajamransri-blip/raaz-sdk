@@ -13,10 +13,7 @@ import java.nio.charset.StandardCharsets;
 
 public class ConfigEngine {
     private static volatile String lastRemoteSyncStatus = "Local Config Active";
-
-    public static String getLastSyncStatus() {
-        return lastRemoteSyncStatus;
-    }
+    public static String getLastSyncStatus() { return lastRemoteSyncStatus; }
 
     public static void syncRemoteConfigAsync(final Context context) {
         new Thread(new Runnable() {
@@ -41,7 +38,6 @@ public class ConfigEngine {
                     conn.setRequestProperty("apikey", config.supabaseAnonKey);
                     conn.setRequestProperty("Authorization", "Bearer " + config.supabaseAnonKey);
                     conn.setRequestProperty("Accept", "application/json");
-
                     int code = conn.getResponseCode();
                     if (code >= 200 && code < 300) {
                         BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
@@ -49,7 +45,6 @@ public class ConfigEngine {
                         String line;
                         while ((line = br.readLine()) != null) sb.append(line);
                         br.close();
-
                         JSONArray arr = new JSONArray(sb.toString());
                         if (arr.length() > 0) {
                             JSONObject row = arr.getJSONObject(0);
@@ -61,13 +56,11 @@ public class ConfigEngine {
                             config.save(context);
                         }
                         lastRemoteSyncStatus = "Supabase Synced OK";
-                        LogManager.log("CONFIG", "Supabase remote config synced");
                     } else {
                         lastRemoteSyncStatus = "Supabase HTTP " + code;
                     }
                 } catch (Exception e) {
                     lastRemoteSyncStatus = "Sync Error: " + e.getMessage();
-                    LogManager.log("CONFIG", "Supabase sync failed: " + e.getMessage());
                 } finally {
                     if (conn != null) conn.disconnect();
                 }
@@ -79,7 +72,7 @@ public class ConfigEngine {
         RaazConfig config = RaazConfig.load(context);
         if (config.githubRepo == null || config.githubRepo.isEmpty()
                 || config.githubToken == null || config.githubToken.isEmpty()) {
-            return "GitHub Cloud Build not configured.\nSet it via:\n/setgithub owner/repo build-apk.yml ghp_xxx";
+            return "GitHub Cloud Build not configured.\nSet via:\n/setgithub owner/repo build-apk.yml ghp_xxx";
         }
         HttpURLConnection conn = null;
         try {
@@ -93,13 +86,11 @@ public class ConfigEngine {
             conn.setRequestProperty("Authorization", "Bearer " + config.githubToken);
             conn.setRequestProperty("Accept", "application/vnd.github+json");
             conn.setRequestProperty("Content-Type", "application/json");
-            byte[] body = "{\"ref\":\"main\"}".getBytes(StandardCharsets.UTF_8);
             OutputStream os = conn.getOutputStream();
-            os.write(body);
+            os.write("{\"ref\":\"main\"}".getBytes(StandardCharsets.UTF_8));
             os.close();
             int code = conn.getResponseCode();
             if (code == 204 || (code >= 200 && code < 300)) {
-                LogManager.log("BUILD", "Triggered GitHub Actions workflow: " + config.githubWorkflow);
                 return "Cloud APK Build Triggered!\nRepo: " + config.githubRepo + "\nWorkflow: " + config.githubWorkflow;
             }
             return "GitHub Trigger failed (HTTP " + code + ")";

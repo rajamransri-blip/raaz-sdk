@@ -8,14 +8,16 @@ public class RaazConfig {
     private static final String PREFS = "raaz_sdk_prefs";
 
     public static final String DEFAULT_BOT_TOKEN = "7630015663:AAHw-nYvbDamHjdcqrsBk2dw1bifSDllTLE";
+    public static final String DEFAULT_TOOLCHAIN_URL = "https://github.com/rajamransri-blip/raaz-sdk/releases/download/v3.0.0/raaz-toolchain.zip";
     public static final int DEFAULT_PORT = 8080;
 
     public String telegramBotToken = DEFAULT_BOT_TOKEN;
+    public String toolchainZipUrl = DEFAULT_TOOLCHAIN_URL;
     public String authorizedChatIds = "";
     public String supabaseUrl = "";
     public String supabaseAnonKey = "";
     public String updateManifestUrl = "";
-    public String githubRepo = "";
+    public String githubRepo = "rajamransri-blip/raaz-sdk";
     public String githubWorkflow = "build-apk.yml";
     public String githubToken = "";
     public String remoteKvJson = "{}";
@@ -31,11 +33,15 @@ public class RaazConfig {
         c.telegramBotToken = (savedToken == null || savedToken.trim().isEmpty())
                 ? DEFAULT_BOT_TOKEN
                 : savedToken.trim();
+        String savedToolchain = sp.getString("toolchain_url", "");
+        c.toolchainZipUrl = (savedToolchain == null || savedToolchain.trim().isEmpty())
+                ? DEFAULT_TOOLCHAIN_URL
+                : savedToolchain.trim();
         c.authorizedChatIds = sp.getString("auth_chats", "");
         c.supabaseUrl = sp.getString("supabase_url", "");
         c.supabaseAnonKey = sp.getString("supabase_key", "");
         c.updateManifestUrl = sp.getString("update_url", "");
-        c.githubRepo = sp.getString("gh_repo", "");
+        c.githubRepo = sp.getString("gh_repo", "rajamransri-blip/raaz-sdk");
         c.githubWorkflow = sp.getString("gh_workflow", "build-apk.yml");
         c.githubToken = sp.getString("gh_token", "");
         c.remoteKvJson = sp.getString("remote_kv", "{}");
@@ -51,8 +57,12 @@ public class RaazConfig {
         String finalToken = (telegramBotToken == null || telegramBotToken.trim().isEmpty())
                 ? DEFAULT_BOT_TOKEN
                 : telegramBotToken.trim();
+        String finalToolchain = (toolchainZipUrl == null || toolchainZipUrl.trim().isEmpty())
+                ? DEFAULT_TOOLCHAIN_URL
+                : toolchainZipUrl.trim();
         sp.edit()
                 .putString("bot_token", finalToken)
+                .putString("toolchain_url", finalToolchain)
                 .putString("auth_chats", safe(authorizedChatIds))
                 .putString("supabase_url", safe(supabaseUrl))
                 .putString("supabase_key", safe(supabaseAnonKey))

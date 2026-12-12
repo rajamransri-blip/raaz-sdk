@@ -29,64 +29,39 @@ public class ServiceEngine extends Service {
     private TelegramClient telegramClient;
     private PowerManager.WakeLock wakeLock;
 
-    @Override
-    public void onCreate() {
-        super.onCreate();
-        createChannel();
-        StorageManager.getRootDir(this);
-    }
+    @Override public void onCreate() { super.onCreate(); createChannel(); StorageManager.getRootDir(this); }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         RaazConfig config = RaazConfig.load(this);
-        String ip = NetworkManager.getLocalIpAddress();
         Notification notif = buildNotification(config.notificationTitle,
-                "Server + Files • http://" + ip + ":" + config.serverPort);
-
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTIF_ID, notif);
-        }
-
+                "Server + Compiler • http://" + NetworkManager.getLocalIpAddress() + ":" + config.serverPort);
+        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        else startForeground(NOTIF_ID, notif);
         acquireWakeLock();
-
         if (ACTIVE_SERVER != null) ACTIVE_SERVER.stop();
         ACTIVE_SERVER = new LocalServer(this, config.serverPort);
         ACTIVE_SERVER.start();
-
         if (telegramClient != null) telegramClient.stop();
         telegramClient = new TelegramClient(this);
         telegramClient.start();
-
         ConfigEngine.syncRemoteConfigAsync(this);
-
         IS_RUNNING = true;
         START_TIME_MS = System.currentTimeMillis();
-        LogManager.log("SERVICE", "RAAZ Always-On SDK v2 Service active");
+        LogManager.log("SERVICE", "RAAZ SDK v3 Service active");
         return START_STICKY;
     }
 
     @Override
     public void onDestroy() {
         IS_RUNNING = false;
-        if (ACTIVE_SERVER != null) {
-            ACTIVE_SERVER.stop();
-            ACTIVE_SERVER = null;
-        }
-        if (telegramClient != null) {
-            telegramClient.stop();
-            telegramClient = null;
-        }
+        if (ACTIVE_SERVER != null) { ACTIVE_SERVER.stop(); ACTIVE_SERVER = null; }
+        if (telegramClient != null) { telegramClient.stop(); telegramClient = null; }
         releaseWakeLock();
-        LogManager.log("SERVICE", "RAAZ Service stopped");
         super.onDestroy();
     }
 
-    @Override
-    public IBinder onBind(Intent intent) {
-        return null;
-    }
+    @Override public IBinder onBind(Intent intent) { return null; }
 
     private void acquireWakeLock() {
         try {
@@ -95,34 +70,22 @@ public class ServiceEngine extends Service {
                 if (pm != null) wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RAAZSDK::AlwaysOnWakeLock");
             }
             if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire();
-        } catch (Exception e) {
-            LogManager.log("SERVICE", "WakeLock skipped: " + e.getMessage());
-        }
-    }
-
-    private void releaseWakeLock() {
-        try {
-            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         } catch (Exception ignored) {}
     }
 
+    private void releaseWakeLock() { try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Exception ignored) {} }
+
     private void createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel ch = new NotificationChannel(
-                    CHANNEL_ID, "RAAZ Always-On SDK", NotificationManager.IMPORTANCE_LOW);
             NotificationManager nm = getSystemService(NotificationManager.class);
-            if (nm != null) nm.createNotificationChannel(ch);
+            if (nm != null) nm.createNotificationChannel(new NotificationChannel(CHANNEL_ID, "RAAZ Always-On SDK", NotificationManager.IMPORTANCE_LOW));
         }
     }
 
     private Notification buildNotification(String title, String text) {
         Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(this, CHANNEL_ID)
-                : new Notification.Builder(this);
-        return b.setContentTitle(title)
-                .setContentText(text)
-                .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setOngoing(true)
-                .build();
+                ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
+        return b.setContentTitle(title).setContentText(text)
+                .setSmallIcon(android.R.drawable.stat_notify_sync).setOngoing(true).build();
     }
 }

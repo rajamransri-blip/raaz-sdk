@@ -10,7 +10,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <application>
+    <application android:extractNativeLibs="true">
         <service
             android:name="com.raaz.sdk.service.ServiceEngine"
             android:enabled="true"
