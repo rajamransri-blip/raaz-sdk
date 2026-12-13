@@ -10,13 +10,13 @@ RAAZ IDE is a native Android Studio project for a mobile-first app-building envi
 |---|---|
 | App shell | Native Compose app with Home, Projects, Library, Tools, and Settings navigation |
 | Projects | Bundled project templates, local project workspace, search, recent/name sort, delete confirmation |
-| Visual canvas | Six palette types; add, drag, select, edit preview labels, delete, and persist component records per project in `.raaz/design.json` |
+| Visual canvas | Six palette types; add, drag, select, edit preview labels, delete, and persist component records per project in `.raaz/design.json`; Generate Java emits native TextView, Button, and EditText views with saved positions and a default button Toast |
 | Toolchain | Device-aware status and explicit setup flow; the project uses the repository's `:raaz-sdk` source module |
 | Design system | Material 3 dark theme and Lucide icon vectors |
 
 ## Deliberate limitations
 
-This is an incremental implementation, not the complete IDE described in the supplied project brief. The visual canvas is not yet synchronized to generated app code. Block-to-code generation, robust SDK package management, ZIP import/export, Room-backed project metadata, signing-key management, and broad widget support remain future work. The Library screen identifies canvas-only widgets and experimental block features accordingly; the current canvas is not a production layout/code generator.
+This is an incremental implementation, not the complete IDE described in the supplied project brief. Designer Java generation currently supports only TextView, Button, and EditText; selecting ImageView, LinearLayout, or ScrollView prevents generation with an explicit unsupported-widget message. The generated Activity uses Android Views and saved canvas coordinates; it does not yet produce XML layouts or nested layout hierarchies. Replacing `MainActivity.java` requires confirmation and creates a source backup in `.raaz/backups`. Block-to-code generation, robust SDK package management, ZIP import/export, Room-backed project metadata, signing-key management, and broader widget support remain future work. The Library screen identifies canvas-only widgets and experimental block features accordingly.
 
 The app uses `com.raaz.ide` as its application ID while retaining `com.raaz.app` as its Kotlin namespace. This is a new install identity compared with earlier builds using `com.raaz.app`; app-private data from that old package will not migrate automatically.
 

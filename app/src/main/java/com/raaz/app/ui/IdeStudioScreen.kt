@@ -87,6 +87,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.raaz.app.data.SdkUiState
+import com.raaz.app.codegen.DesignerGenerationResult
+import com.raaz.app.codegen.DesignerJavaGenerator
+import com.raaz.app.codegen.DesignerWidgetSpec
 import com.raaz.app.theme.NeonCard
 import com.raaz.app.theme.RaazColors
 import com.composables.icons.lucide.Lucide
@@ -138,7 +141,8 @@ private data class DesignerWidget(
 )
 
 @Composable
-private fun VisualDesignerPanel(projectDir: File) {
+private fun VisualDesignerPanel(projectDir: File, onSourceGenerated: (File, String) -> Unit) {
+    val context = LocalContext.current
     val widgets = remember(projectDir.absolutePath) { mutableStateListOf<DesignerWidget>() }
     var panel by remember { mutableStateOf("View") }
     var dragType by remember { mutableStateOf<String?>(null) }
@@ -199,8 +203,32 @@ private fun VisualDesignerPanel(projectDir: File) {
 
     val selectedWidget = widgets.firstOrNull { it.id == selectedId }
     Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
-        Text("Visual Designer", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-        Text("Local canvas · changes save to .raaz/design.json", color = RaazColors.TextMuted, fontSize = 11.sp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Visual Designer", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Local canvas · changes save to .raaz/design.json", color = RaazColors.TextMuted, fontSize = 11.sp)
+            }
+            TextButton(onClick = {
+                val result = DesignerJavaGenerator.generate(
+                    readPackageFromManifest(projectDir),
+                    widgets.map { DesignerWidgetSpec(it.type, it.label, it.x, it.y) }
+                )
+                when (result) {
+                    is DesignerGenerationResult.Success -> {
+                        val target = findFirstFileByName(projectDir, "MainActivity.java")
+                            ?: File(projectDir, "src/${readPackageFromManifest(projectDir).replace('.', '/')}/MainActivity.java")
+                        onSourceGenerated(target, result.source)
+                    }
+                    is DesignerGenerationResult.Failure -> Toast.makeText(
+                        context,
+                        result.errors.joinToString(" "),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }) {
+                Text("Generate Java", color = RaazColors.CyanNeon, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
             listOf("View", "Events", "Logic", "Drawables", "NDK").forEach { name ->
@@ -933,6 +961,7 @@ private fun ProjectWorkspaceView(
 
     var showNewFileDialog by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
+    var pendingGeneratedSource by remember { mutableStateOf<Pair<File, String>?>(null) }
 
     // Auto-open MainActivity.java into editor state so Editor tab is never empty
     LaunchedEffect(projectDir.absolutePath) {
@@ -1193,7 +1222,9 @@ private fun ProjectWorkspaceView(
             }
 
             WorkspaceTab.DESIGN -> {
-                VisualDesignerPanel(projectDir)
+                VisualDesignerPanel(projectDir) { sourceFile, source ->
+                    pendingGeneratedSource = sourceFile to source
+                }
             }
 
             WorkspaceTab.BLOCKS -> {
@@ -1417,6 +1448,48 @@ private fun ProjectWorkspaceView(
             },
             dismissButton = {
                 TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel", color = RaazColors.TextMuted) }
+            }
+        )
+    }
+
+    pendingGeneratedSource?.let { (sourceFile, source) ->
+        AlertDialog(
+            onDismissRequest = { pendingGeneratedSource = null },
+            containerColor = RaazColors.CardElevated,
+            title = { Text("Generate Android Java?", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "This writes the supported canvas widgets into ${sourceFile.name}. Existing source is backed up under .raaz/backups before replacement.",
+                    color = RaazColors.TextMuted
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    runCatching {
+                        sourceFile.parentFile?.mkdirs()
+                        if (sourceFile.exists()) {
+                            if (openedFile?.absolutePath == sourceFile.absolutePath && isDirty) {
+                                sourceFile.writeText(editorText)
+                            }
+                            val backupDir = File(projectDir, ".raaz/backups").apply { mkdirs() }
+                            sourceFile.copyTo(File(backupDir, "MainActivity-${System.currentTimeMillis()}.java"))
+                        }
+                        sourceFile.writeText(source)
+                        openedFile = sourceFile
+                        editorText = source
+                        isDirty = false
+                        dirTick++
+                        activeTab = WorkspaceTab.EDITOR
+                    }.onSuccess {
+                        Toast.makeText(context, "Generated MainActivity.java", Toast.LENGTH_SHORT).show()
+                    }.onFailure { error ->
+                        Toast.makeText(context, "Could not write generated source: ${error.message}", Toast.LENGTH_LONG).show()
+                    }
+                    pendingGeneratedSource = null
+                }) { Text("Generate", color = RaazColors.CyanNeon, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingGeneratedSource = null }) { Text("Cancel", color = RaazColors.TextMuted) }
             }
         )
     }
