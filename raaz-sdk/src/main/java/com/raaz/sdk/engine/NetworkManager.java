@@ -16,17 +16,14 @@ public class NetworkManager {
             List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
             for (NetworkInterface intf : interfaces) {
                 if (!intf.isUp() || intf.isLoopback()) continue;
-                List<InetAddress> addrs = Collections.list(intf.getInetAddresses());
-                for (InetAddress addr : addrs) {
+                for (InetAddress addr : Collections.list(intf.getInetAddresses())) {
                     if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
                         String ip = addr.getHostAddress();
                         if (ip != null && !ip.startsWith("127.")) return ip;
                     }
                 }
             }
-        } catch (Exception e) {
-            LogManager.log("NETWORK", "IP lookup error: " + e.getMessage());
-        }
+        } catch (Exception ignored) {}
         return "127.0.0.1";
     }
 
@@ -38,8 +35,6 @@ public class NetworkManager {
             if (net == null) return false;
             NetworkCapabilities caps = cm.getNetworkCapabilities(net);
             return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
-        } catch (Exception e) {
-            return false;
-        }
+        } catch (Exception e) { return false; }
     }
 }

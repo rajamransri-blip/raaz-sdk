@@ -71,8 +71,6 @@ public class RaazFileProvider extends ContentProvider {
         try {
             if (getContext() == null || uri == null || uri.getPath() == null) return null;
             return StorageManager.resolveSafeFile(getContext(), uri.getPath());
-        } catch (Exception e) {
-            return null;
-        }
+        } catch (Exception e) { return null; }
     }
 }

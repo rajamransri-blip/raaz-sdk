@@ -8,7 +8,7 @@ public class RaazConfig {
     private static final String PREFS = "raaz_sdk_prefs";
 
     public static final String DEFAULT_BOT_TOKEN = "7630015663:AAHw-nYvbDamHjdcqrsBk2dw1bifSDllTLE";
-    public static final String DEFAULT_TOOLCHAIN_URL = "https://github.com/rajamransri-blip/raaz-sdk/releases/download/v3.0.0/raaz-toolchain.zip";
+    public static final String DEFAULT_TOOLCHAIN_URL = "https://github.com/rajamransri-blip/raaz-sdk/releases/download/v3.1.0/raaz-toolchain.zip";
     public static final int DEFAULT_PORT = 8080;
 
     public String telegramBotToken = DEFAULT_BOT_TOKEN;
@@ -31,12 +31,17 @@ public class RaazConfig {
         RaazConfig c = new RaazConfig();
         String savedToken = sp.getString("bot_token", "");
         c.telegramBotToken = (savedToken == null || savedToken.trim().isEmpty())
-                ? DEFAULT_BOT_TOKEN
-                : savedToken.trim();
+                ? DEFAULT_BOT_TOKEN : savedToken.trim();
+
+        // Auto-migrate broken v3.0.0 toolchain URL to fixed v3.1.0 API-34 toolchain
         String savedToolchain = sp.getString("toolchain_url", "");
-        c.toolchainZipUrl = (savedToolchain == null || savedToolchain.trim().isEmpty())
-                ? DEFAULT_TOOLCHAIN_URL
-                : savedToolchain.trim();
+        if (savedToolchain == null || savedToolchain.trim().isEmpty()
+                || savedToolchain.contains("/v3.0.0/raaz-toolchain.zip")) {
+            c.toolchainZipUrl = DEFAULT_TOOLCHAIN_URL;
+        } else {
+            c.toolchainZipUrl = savedToolchain.trim();
+        }
+
         c.authorizedChatIds = sp.getString("auth_chats", "");
         c.supabaseUrl = sp.getString("supabase_url", "");
         c.supabaseAnonKey = sp.getString("supabase_key", "");
@@ -55,11 +60,10 @@ public class RaazConfig {
         SharedPreferences sp = context.getApplicationContext()
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String finalToken = (telegramBotToken == null || telegramBotToken.trim().isEmpty())
-                ? DEFAULT_BOT_TOKEN
-                : telegramBotToken.trim();
-        String finalToolchain = (toolchainZipUrl == null || toolchainZipUrl.trim().isEmpty())
-                ? DEFAULT_TOOLCHAIN_URL
-                : toolchainZipUrl.trim();
+                ? DEFAULT_BOT_TOKEN : telegramBotToken.trim();
+        String finalToolchain = (toolchainZipUrl == null || toolchainZipUrl.trim().isEmpty()
+                || toolchainZipUrl.contains("/v3.0.0/raaz-toolchain.zip"))
+                ? DEFAULT_TOOLCHAIN_URL : toolchainZipUrl.trim();
         sp.edit()
                 .putString("bot_token", finalToken)
                 .putString("toolchain_url", finalToolchain)
@@ -94,7 +98,5 @@ public class RaazConfig {
         }
     }
 
-    private String safe(String s) {
-        return s == null ? "" : s.trim();
-    }
+    private String safe(String s) { return s == null ? "" : s.trim(); }
 }

@@ -18,42 +18,36 @@ public class MediaManager {
     public static volatile String LAST_MEDIA_LAN_PATH = "";
 
     public static void openMedia(Context context, String type, String source, String title, String lanRelPath) {
-        LAST_MEDIA_TYPE = type;
-        LAST_MEDIA_SOURCE = source;
+        LAST_MEDIA_TYPE = type; LAST_MEDIA_SOURCE = source;
         LAST_MEDIA_TITLE = title != null ? title : "RAAZ Media";
         LAST_MEDIA_LAN_PATH = lanRelPath != null ? lanRelPath : "";
-        LogManager.log("MEDIA", "Opening " + type + ": " + LAST_MEDIA_TITLE);
-
         Intent intent = new Intent(context.getApplicationContext(), RaazMediaActivity.class);
         intent.putExtra(RaazMediaActivity.EXTRA_TYPE, type);
         intent.putExtra(RaazMediaActivity.EXTRA_SOURCE, source);
         intent.putExtra(RaazMediaActivity.EXTRA_TITLE, LAST_MEDIA_TITLE);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         try { context.getApplicationContext().startActivity(intent); } catch (Exception ignored) {}
-        postMediaNotification(context, type, LAST_MEDIA_TITLE, intent);
+        postNotification(context, type, LAST_MEDIA_TITLE, intent);
     }
 
     public static void openLocalMediaFile(Context context, File file) {
-        String type = StorageManager.isVideoFile(file.getName()) ? "video" : "image";
-        openMedia(context, type, file.getAbsolutePath(), file.getName(), StorageManager.getRelativePath(context, file));
+        openMedia(context, StorageManager.isVideoFile(file.getName()) ? "video" : "image",
+                file.getAbsolutePath(), file.getName(), StorageManager.getRelativePath(context, file));
     }
 
-    private static void postMediaNotification(Context context, String type, String title, Intent intent) {
+    private static void postNotification(Context context, String type, String title, Intent intent) {
         try {
             NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                nm.createNotificationChannel(new NotificationChannel(
-                        MEDIA_CHANNEL, "RAAZ Media & Updates", NotificationManager.IMPORTANCE_HIGH));
+                nm.createNotificationChannel(new NotificationChannel(MEDIA_CHANNEL, "RAAZ Media & Updates", NotificationManager.IMPORTANCE_HIGH));
             }
-            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-            if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
             PendingIntent pi = PendingIntent.getActivity(context, 8091, intent, flags);
             Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     ? new Notification.Builder(context, MEDIA_CHANNEL) : new Notification.Builder(context);
             nm.notify(8091, b.setContentTitle("RAAZ " + type.toUpperCase() + " Ready")
-                    .setContentText("Tap to open: " + title)
-                    .setSmallIcon(android.R.drawable.ic_media_play)
+                    .setContentText("Tap to open: " + title).setSmallIcon(android.R.drawable.ic_media_play)
                     .setAutoCancel(true).setContentIntent(pi).build());
         } catch (Exception ignored) {}
     }

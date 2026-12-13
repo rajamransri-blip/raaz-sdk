@@ -21,11 +21,9 @@ import com.raaz.sdk.telegram.TelegramClient;
 public class ServiceEngine extends Service {
     private static final String CHANNEL_ID = "raaz_sdk_always_on_channel";
     private static final int NOTIF_ID = 8080;
-
     public static volatile boolean IS_RUNNING = false;
     public static volatile long START_TIME_MS = 0L;
     public static volatile LocalServer ACTIVE_SERVER = null;
-
     private TelegramClient telegramClient;
     private PowerManager.WakeLock wakeLock;
 
@@ -34,8 +32,7 @@ public class ServiceEngine extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         RaazConfig config = RaazConfig.load(this);
-        Notification notif = buildNotification(config.notificationTitle,
-                "Server + Compiler • http://" + NetworkManager.getLocalIpAddress() + ":" + config.serverPort);
+        Notification notif = buildNotification(config.notificationTitle, "Server + Compiler • http://" + NetworkManager.getLocalIpAddress() + ":" + config.serverPort);
         if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         else startForeground(NOTIF_ID, notif);
         acquireWakeLock();
@@ -48,7 +45,7 @@ public class ServiceEngine extends Service {
         ConfigEngine.syncRemoteConfigAsync(this);
         IS_RUNNING = true;
         START_TIME_MS = System.currentTimeMillis();
-        LogManager.log("SERVICE", "RAAZ SDK v3 Service active");
+        LogManager.log("SERVICE", "RAAZ SDK v3.1.0 Service active");
         return START_STICKY;
     }
 
@@ -83,9 +80,7 @@ public class ServiceEngine extends Service {
     }
 
     private Notification buildNotification(String title, String text) {
-        Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
-        return b.setContentTitle(title).setContentText(text)
-                .setSmallIcon(android.R.drawable.stat_notify_sync).setOngoing(true).build();
+        Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
+        return b.setContentTitle(title).setContentText(text).setSmallIcon(android.R.drawable.stat_notify_sync).setOngoing(true).build();
     }
 }

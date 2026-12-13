@@ -23,7 +23,6 @@ public class StorageManager {
     public static File getUploadsDir(Context context) { return ensureSubDir(getRootDir(context), "uploads"); }
     public static File getProjectsDir(Context context) { return ensureSubDir(getRootDir(context), "projects"); }
 
-    // Internal private dir for DEX jars (supports read-only chmod for Android 14/15 dalvikvm)
     public static File getToolchainDir(Context context) {
         File dir = new File(context.getApplicationContext().getFilesDir(), "raaz_toolchain");
         if (!dir.exists()) dir.mkdirs();

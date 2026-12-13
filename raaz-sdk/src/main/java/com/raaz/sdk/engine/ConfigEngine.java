@@ -17,8 +17,7 @@ public class ConfigEngine {
 
     public static void syncRemoteConfigAsync(final Context context) {
         new Thread(new Runnable() {
-            @Override
-            public void run() {
+            @Override public void run() {
                 RaazConfig config = RaazConfig.load(context);
                 if (config.supabaseUrl == null || config.supabaseUrl.isEmpty()
                         || config.supabaseAnonKey == null || config.supabaseAnonKey.isEmpty()) {
@@ -28,21 +27,17 @@ public class ConfigEngine {
                 HttpURLConnection conn = null;
                 try {
                     String base = config.supabaseUrl.endsWith("/")
-                            ? config.supabaseUrl.substring(0, config.supabaseUrl.length() - 1)
-                            : config.supabaseUrl;
-                    URL url = new URL(base + "/rest/v1/raaz_config?select=*&limit=1");
-                    conn = (HttpURLConnection) url.openConnection();
+                            ? config.supabaseUrl.substring(0, config.supabaseUrl.length() - 1) : config.supabaseUrl;
+                    conn = (HttpURLConnection) new URL(base + "/rest/v1/raaz_config?select=*&limit=1").openConnection();
                     conn.setRequestMethod("GET");
                     conn.setConnectTimeout(8000);
                     conn.setReadTimeout(8000);
                     conn.setRequestProperty("apikey", config.supabaseAnonKey);
                     conn.setRequestProperty("Authorization", "Bearer " + config.supabaseAnonKey);
-                    conn.setRequestProperty("Accept", "application/json");
                     int code = conn.getResponseCode();
                     if (code >= 200 && code < 300) {
                         BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-                        StringBuilder sb = new StringBuilder();
-                        String line;
+                        StringBuilder sb = new StringBuilder(); String line;
                         while ((line = br.readLine()) != null) sb.append(line);
                         br.close();
                         JSONArray arr = new JSONArray(sb.toString());
@@ -56,33 +51,24 @@ public class ConfigEngine {
                             config.save(context);
                         }
                         lastRemoteSyncStatus = "Supabase Synced OK";
-                    } else {
-                        lastRemoteSyncStatus = "Supabase HTTP " + code;
-                    }
+                    } else { lastRemoteSyncStatus = "Supabase HTTP " + code; }
                 } catch (Exception e) {
                     lastRemoteSyncStatus = "Sync Error: " + e.getMessage();
-                } finally {
-                    if (conn != null) conn.disconnect();
-                }
+                } finally { if (conn != null) conn.disconnect(); }
             }
         }, "RaazConfigSync").start();
     }
 
     public static String triggerGitHubCloudBuild(Context context) {
         RaazConfig config = RaazConfig.load(context);
-        if (config.githubRepo == null || config.githubRepo.isEmpty()
-                || config.githubToken == null || config.githubToken.isEmpty()) {
-            return "GitHub Cloud Build not configured.\nSet via:\n/setgithub owner/repo build-apk.yml ghp_xxx";
+        if (config.githubRepo == null || config.githubRepo.isEmpty() || config.githubToken == null || config.githubToken.isEmpty()) {
+            return "GitHub Cloud Build not configured.\nUse: /setgithub owner/repo build-apk.yml ghp_xxx";
         }
         HttpURLConnection conn = null;
         try {
-            String api = "https://api.github.com/repos/" + config.githubRepo
-                    + "/actions/workflows/" + config.githubWorkflow + "/dispatches";
+            String api = "https://api.github.com/repos/" + config.githubRepo + "/actions/workflows/" + config.githubWorkflow + "/dispatches";
             conn = (HttpURLConnection) new URL(api).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(10000);
+            conn.setRequestMethod("POST"); conn.setDoOutput(true);
             conn.setRequestProperty("Authorization", "Bearer " + config.githubToken);
             conn.setRequestProperty("Accept", "application/vnd.github+json");
             conn.setRequestProperty("Content-Type", "application/json");
@@ -90,14 +76,10 @@ public class ConfigEngine {
             os.write("{\"ref\":\"main\"}".getBytes(StandardCharsets.UTF_8));
             os.close();
             int code = conn.getResponseCode();
-            if (code == 204 || (code >= 200 && code < 300)) {
-                return "Cloud APK Build Triggered!\nRepo: " + config.githubRepo + "\nWorkflow: " + config.githubWorkflow;
-            }
-            return "GitHub Trigger failed (HTTP " + code + ")";
-        } catch (Exception e) {
-            return "Cloud build error: " + e.getMessage();
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
+            return (code == 204 || (code >= 200 && code < 300))
+                    ? "Cloud Build Triggered for " + config.githubRepo + " (" + config.githubWorkflow + ")"
+                    : "GitHub Trigger failed (HTTP " + code + ")";
+        } catch (Exception e) { return "Cloud build error: " + e.getMessage(); }
+        finally { if (conn != null) conn.disconnect(); }
     }
 }

@@ -29,8 +29,8 @@ public class RaazMediaActivity extends Activity {
     public static final String EXTRA_SOURCE = "raaz_media_source";
     public static final String EXTRA_TITLE = "raaz_media_title";
 
-    @Override protected void onCreate(Bundle savedInstanceState) { super.onCreate(savedInstanceState); renderIntent(getIntent()); }
-    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); renderIntent(intent); }
+    @Override protected void onCreate(Bundle s) { super.onCreate(s); renderIntent(getIntent()); }
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); renderIntent(i); }
 
     private void renderIntent(Intent intent) {
         String type = intent.getStringExtra(EXTRA_TYPE);
@@ -50,15 +50,12 @@ public class RaazMediaActivity extends Activity {
         topBar.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView tvTitle = new TextView(this);
-        tvTitle.setText(title);
-        tvTitle.setTextColor(Color.WHITE);
-        tvTitle.setTextSize(15);
+        tvTitle.setText(title); tvTitle.setTextColor(Color.WHITE); tvTitle.setTextSize(15);
         tvTitle.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         topBar.addView(tvTitle);
 
         Button closeBtn = new Button(this);
-        closeBtn.setText("Close");
-        closeBtn.setTextColor(Color.WHITE);
+        closeBtn.setText("Close"); closeBtn.setTextColor(Color.WHITE);
         closeBtn.setBackgroundColor(Color.parseColor("#7C3AED"));
         closeBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { finish(); } });
         topBar.addView(closeBtn);
@@ -69,14 +66,12 @@ public class RaazMediaActivity extends Activity {
         root.addView(stage);
 
         final ProgressBar loader = new ProgressBar(this);
-        stage.addView(loader, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        stage.addView(loader, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
         if ("image".equalsIgnoreCase(type)) {
             final ImageView iv = new ImageView(this);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            stage.addView(iv, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            stage.addView(iv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
             new Thread(new Runnable() {
                 @Override public void run() {
                     final Bitmap bmp = loadBitmap(source);
@@ -91,14 +86,11 @@ public class RaazMediaActivity extends Activity {
             }).start();
         } else {
             final VideoView vv = new VideoView(this);
-            stage.addView(vv, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+            stage.addView(vv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
             MediaController mc = new MediaController(this);
             mc.setAnchorView(vv);
             vv.setMediaController(mc);
-            vv.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                @Override public void onPrepared(MediaPlayer mp) { loader.setVisibility(View.GONE); vv.start(); }
-            });
+            vv.setOnPreparedListener(new MediaPlayer.OnPreparedListener() { @Override public void onPrepared(MediaPlayer mp) { loader.setVisibility(View.GONE); vv.start(); } });
             vv.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                 @Override public boolean onError(MediaPlayer mp, int w, int e) {
                     loader.setVisibility(View.GONE);
@@ -122,8 +114,7 @@ public class RaazMediaActivity extends Activity {
                 c.setConnectTimeout(10000);
                 InputStream is = c.getInputStream();
                 Bitmap b = BitmapFactory.decodeStream(is);
-                is.close();
-                c.disconnect();
+                is.close(); c.disconnect();
                 return b;
             }
             File f = new File(source);
