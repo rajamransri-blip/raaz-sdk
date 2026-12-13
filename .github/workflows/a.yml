@@ -1134,7 +1134,7 @@ jobs:
                       }
                       HomeBottomNavigation(active = homeSection, onSelect = { homeSection = it })
                   }
-
+              }
 
               // Create New Project Dialog (AIDE / Sketchware Style)
               if (showCreateDialog) {
@@ -2147,6 +2147,7 @@ jobs:
               }
               return null
           }
+
 
           EOF
 
