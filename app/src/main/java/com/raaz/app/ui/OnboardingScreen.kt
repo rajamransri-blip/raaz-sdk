@@ -46,7 +46,7 @@ fun OnboardingScreen(onFinished: () -> Unit) {
             Spacer(Modifier.height(30.dp))
             OnboardingFeature(Icons.Rounded.Build, "Offline APK builds", "Compiler binaries are bundled inside the app.")
             OnboardingFeature(Icons.Rounded.Android, "Mobile-first workspace", "Files, editor, visual designer and build log in one flow.")
-            OnboardingFeature(Icons.Rounded.Extension, "Templates and blocks", "Start from ready project templates and compose UI visually.")
+            OnboardingFeature(Icons.Rounded.Extension, "Templates and visual canvas", "Start from bundled projects; canvas state saves locally. Code-generation sync is still being built.")
             Spacer(Modifier.weight(1f))
             Text(
                 "The optional NDK can be installed later when an internet connection is available.",
@@ -79,4 +79,3 @@ private fun OnboardingFeature(icon: androidx.compose.ui.graphics.vector.ImageVec
         }
     }
 }
-

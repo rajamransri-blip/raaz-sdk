@@ -1,5 +1,8 @@
 package com.raaz.app.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,6 +58,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -83,6 +89,14 @@ import androidx.compose.ui.unit.sp
 import com.raaz.app.data.SdkUiState
 import com.raaz.app.theme.NeonCard
 import com.raaz.app.theme.RaazColors
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Blocks
+import com.composables.icons.lucide.Folder
+import com.composables.icons.lucide.House
+import com.composables.icons.lucide.Package
+import com.composables.icons.lucide.Search
+import com.composables.icons.lucide.Settings2
+import com.composables.icons.lucide.Wrench
 import com.raaz.sdk.RAAZSDK
 import com.raaz.sdk.compiler.ApkCompilerEngine
 import com.raaz.sdk.compiler.ToolchainManager
@@ -91,7 +105,10 @@ import com.raaz.sdk.engine.UpdateManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
+import java.util.UUID
 
 private enum class WorkspaceTab(val label: String) {
     FILES("Files"),
@@ -112,43 +129,178 @@ private enum class AppTemplate(val title: String, val desc: String) {
 }
 
 
-private data class DesignerWidget(val type: String, val x: Float, val y: Float)
+private data class DesignerWidget(
+    val id: String,
+    val type: String,
+    val label: String,
+    val x: Float,
+    val y: Float
+)
 
 @Composable
-private fun VisualDesignerPanel(projectName: String) {
-    val widgets = remember { mutableStateListOf<DesignerWidget>() }
+private fun VisualDesignerPanel(projectDir: File) {
+    val widgets = remember(projectDir.absolutePath) { mutableStateListOf<DesignerWidget>() }
     var panel by remember { mutableStateOf("View") }
     var dragType by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var selectedId by remember(projectDir.absolutePath) { mutableStateOf<String?>(null) }
+    var loaded by remember(projectDir.absolutePath) { mutableStateOf(false) }
     val palette = listOf("TextView", "Button", "ImageView", "EditText", "LinearLayout", "ScrollView")
-    Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(projectDir.absolutePath) {
+        val loadedWidgets = withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(projectDir, ".raaz/design.json")
+                val array = if (file.exists()) JSONArray(file.readText()) else JSONArray()
+                (0 until array.length()).mapNotNull { index ->
+                    val item = array.optJSONObject(index) ?: return@mapNotNull null
+                    DesignerWidget(
+                        id = item.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        type = item.optString("type", "TextView"),
+                        label = item.optString("label", item.optString("type", "TextView")),
+                        x = item.optDouble("x", 18.0).toFloat(),
+                        y = item.optDouble("y", 50.0).toFloat()
+                    )
+                }
+            }.getOrDefault(emptyList())
+        }
+        widgets.clear()
+        widgets.addAll(loadedWidgets)
+        loaded = true
+    }
+
+    LaunchedEffect(widgets.toList(), loaded) {
+        if (loaded) {
+            val serialized = JSONArray().apply {
+                widgets.forEach { item ->
+                    put(JSONObject().put("id", item.id).put("type", item.type).put("label", item.label).put("x", item.x).put("y", item.y))
+                }
+            }.toString(2)
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    File(projectDir, ".raaz").mkdirs()
+                    File(projectDir, ".raaz/design.json").writeText(serialized)
+                }
+            }
+        }
+    }
+
+    fun addWidget(type: String, x: Float = 18f, y: Float = 50f) {
+        val defaultLabel = when (type) {
+            "EditText" -> "Enter text"
+            "ImageView" -> "Image"
+            else -> type
+        }
+        val newWidget = DesignerWidget(UUID.randomUUID().toString(), type, defaultLabel, x.coerceIn(4f, 155f), y.coerceIn(25f, 450f))
+        widgets.add(newWidget)
+        selectedId = newWidget.id
+    }
+
+    val selectedWidget = widgets.firstOrNull { it.id == selectedId }
+    Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
         Text("Visual Designer", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-        Text("Tap to place or drag a widget into the preview", color = RaazColors.TextMuted, fontSize = 11.sp)
+        Text("Local canvas · changes save to .raaz/design.json", color = RaazColors.TextMuted, fontSize = 11.sp)
         Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Column(Modifier.width(92.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("Widgets", color = RaazColors.CyanNeon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                palette.forEach { type ->
-                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(RaazColors.CardElevated)
-                        .pointerInput(type) { detectDragGestures(onDragStart = { dragType = type; dragOffset = Offset.Zero }, onDrag = { change, amount -> dragOffset += amount }, onDragEnd = { widgets.add(DesignerWidget(type, (18 + dragOffset.x).coerceIn(4f, 155f), (50 + dragOffset.y).coerceIn(25f, 500f))); dragType = null }, onDragCancel = { dragType = null }) }
-                        .clickable { widgets.add(DesignerWidget(type, 18f, 50f + widgets.size * 42f)) }.padding(7.dp), contentAlignment = Alignment.Center) {
-                        Text(type, color = Color.White, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            listOf("View", "Events", "Logic", "Drawables", "NDK").forEach { name ->
+                Box(
+                    Modifier.clip(RoundedCornerShape(50)).background(if (panel == name) RaazColors.VioletGlow else RaazColors.CardDark)
+                        .clickable { panel = name }.padding(horizontal = 11.dp, vertical = 7.dp)
+                ) { Text(name, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (panel == "NDK") {
+            NdkPanel()
+        } else if (panel != "View") {
+            NeonCard(Modifier.fillMaxWidth(), borderColor = RaazColors.AmberNeon.copy(alpha = .55f)) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("${panel} editing is not connected yet", color = Color.White, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(5.dp))
+                    Text("This section is shown as unavailable until a real generator is implemented.", color = RaazColors.TextMuted, fontSize = 12.sp)
+                }
+            }
+        } else {
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.width(82.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Widgets", color = RaazColors.CyanNeon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    palette.forEach { type ->
+                        Box(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(RaazColors.CardElevated)
+                                .pointerInput(type) {
+                                    detectDragGestures(
+                                        onDragStart = { dragType = type; dragOffset = Offset.Zero },
+                                        onDrag = { _, amount -> dragOffset += amount },
+                                        onDragEnd = { addWidget(type, 18f + dragOffset.x, 50f + dragOffset.y); dragType = null },
+                                        onDragCancel = { dragType = null }
+                                    )
+                                }
+                                .clickable { addWidget(type, 18f, 50f + widgets.size * 42f) }
+                                .padding(7.dp),
+                            contentAlignment = Alignment.Center
+                        ) { Text(type, color = Color.White, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    }
+                }
+                Box(
+                    Modifier.weight(1f).fillMaxSize().clip(RoundedCornerShape(14.dp)).background(Color(0xFF090B12))
+                        .border(1.dp, RaazColors.CyanNeon.copy(alpha = .55f), RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    Column(Modifier.padding(7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(projectDir.name, color = RaazColors.TextMuted, fontSize = 10.sp)
+                        Box(
+                            Modifier.padding(top = 7.dp).widthIn(min = 150.dp, max = 205.dp).height(420.dp)
+                                .clip(RoundedCornerShape(18.dp)).background(Color(0xFFF8FAFC))
+                                .border(3.dp, Color(0xFF475569), RoundedCornerShape(18.dp))
+                        ) {
+                            Text("Preview", color = Color(0xFF64748B), modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp), fontSize = 11.sp)
+                            widgets.forEach { item ->
+                                Box(
+                                    Modifier.offset { IntOffset(item.x.roundToInt(), item.y.roundToInt()) }
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(if (item.id == selectedId) Color(0xFFC4B5FD) else Color(0xFFE0E7FF))
+                                        .border(if (item.id == selectedId) 1.dp else 0.dp, if (item.id == selectedId) Color(0xFF7C3AED) else Color.Transparent, RoundedCornerShape(5.dp))
+                                        .pointerInput(item.id) {
+                                            detectDragGestures(
+                                                onDragStart = { selectedId = item.id },
+                                                onDrag = { _, amount ->
+                                                    val index = widgets.indexOfFirst { it.id == item.id }
+                                                    if (index >= 0) {
+                                                        val current = widgets[index]
+                                                        widgets[index] = current.copy(x = (current.x + amount.x).coerceIn(4f, 155f), y = (current.y + amount.y).coerceIn(25f, 390f))
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        .clickable { selectedId = item.id }
+                                        .padding(horizontal = 7.dp, vertical = 5.dp)
+                                ) { Text(item.label, color = Color(0xFF1E1B4B), fontSize = 10.sp, maxLines = 1) }
+                            }
+                            if (widgets.isEmpty()) Text("Tap a widget to place it", color = Color(0xFF64748B), modifier = Modifier.align(Alignment.Center), fontSize = 12.sp)
+                        }
                     }
                 }
             }
-            Box(Modifier.weight(1f).fillMaxSize().clip(RoundedCornerShape(14.dp)).background(Color(0xFF090B12)).border(1.dp, RaazColors.CyanNeon.copy(alpha = .55f), RoundedCornerShape(14.dp)), contentAlignment = Alignment.TopCenter) {
-                Column(Modifier.padding(7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(projectName, color = RaazColors.TextMuted, fontSize = 10.sp)
-                    Box(Modifier.padding(top = 7.dp).widthIn(min = 150.dp, max = 205.dp).height(520.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFFF8FAFC)).border(3.dp, Color(0xFF475569), RoundedCornerShape(18.dp))) {
-                        Text("Preview", color = Color(0xFF64748B), modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp), fontSize = 11.sp)
-                        widgets.forEach { item -> Box(Modifier.offset { IntOffset(item.x.roundToInt(), item.y.roundToInt()) }.clip(RoundedCornerShape(5.dp)).background(Color(0xFFE0E7FF)).padding(horizontal = 7.dp, vertical = 5.dp)) { Text(item.type, color = Color(0xFF1E1B4B), fontSize = 10.sp) } }
-                        if (widgets.isEmpty()) Text("Drop widgets here", color = Color(0xFF94A3B8), modifier = Modifier.align(Alignment.Center), fontSize = 12.sp)
+            selectedWidget?.let { widget ->
+                Spacer(Modifier.height(8.dp))
+                Text("${widget.type} · ${widget.id.take(8)}", color = RaazColors.TextSecondary, fontSize = 10.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = widget.label,
+                        onValueChange = { value ->
+                            val index = widgets.indexOfFirst { it.id == widget.id }
+                            if (index >= 0) widgets[index] = widgets[index].copy(label = value)
+                        },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Preview label") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = RaazColors.CyanNeon, unfocusedBorderColor = RaazColors.IndigoBorder)
+                    )
+                    IconButton(onClick = { widgets.removeAll { it.id == widget.id }; selectedId = null }) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Delete selected widget", tint = RaazColors.RedNeon)
                     }
                 }
-            }
-            Column(Modifier.width(105.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                listOf("Events", "View", "Logic", "Drawables", "NDK").forEach { name -> Text(name, color = if (panel == name) RaazColors.CyanNeon else RaazColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { panel = name }.padding(vertical = 4.dp)) }
-                if (panel == "NDK") NdkPanel() else NeonCard(Modifier.fillMaxWidth(), cornerRadius = 9.dp, borderColor = RaazColors.IndigoBorder.copy(alpha = .5f), fillColors = listOf(RaazColors.CardDark, RaazColors.CardElevated)) { Text(when (panel) { "Events" -> "onClick\nonCreate\nonResume"; "Logic" -> "When clicked\nshow message\nset text"; "Drawables" -> "Colors\nShapes\nIcons"; else -> "width\nheight\npadding\ntext" }, color = Color.White, fontSize = 10.sp, lineHeight = 15.sp) }
             }
         }
     }
@@ -165,6 +317,7 @@ fun IdeStudioScreen(
     var refreshTick by remember { mutableIntStateOf(0) }
     var selectedProject by remember { mutableStateOf<File?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var projectToDelete by remember { mutableStateOf<File?>(null) }
     var showToolchainDialog by remember { mutableStateOf(false) }
     var toolchainMsg by remember { mutableStateOf("") }
     var isSettingUpToolchain by remember { mutableStateOf(false) }
@@ -183,10 +336,8 @@ fun IdeStudioScreen(
                 refreshTick++
             },
             onRequestSetupToolchain = {
-                scope.launch(Dispatchers.IO) {
-                    RAAZSDK.setupCompiler(context, "")
-                    onRefreshSdk()
-                }
+                toolchainMsg = ToolchainManager.getStatusReport(context)
+                showToolchainDialog = true
             }
         )
     } else {
@@ -206,13 +357,13 @@ fun IdeStudioScreen(
             ) {
                 Column {
                     Text(
-                        text = "RAAZ Studio IDE",
+                        text = "RAAZ IDE",
                         color = Color.White,
                         fontSize = 21.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "On-Device APK Compiler (aapt2 + ecj + d8 + apksigner)",
+                        text = "Native Android workspace · Local projects · On-device build",
                         color = RaazColors.CyanNeon,
                         fontSize = 11.sp
                     )
@@ -242,13 +393,13 @@ fun IdeStudioScreen(
             ) {
                 Column(Modifier.padding(16.dp)) {
                     Text("Create Your App", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("Visually & Easily", color = RaazColors.CyanNeon, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text("Drag • Drop • Build", color = Color.White.copy(alpha = .86f), fontSize = 12.sp)
+                    Text("Design, edit, build", color = RaazColors.CyanNeon, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("Canvas preview · source files · local projects", color = Color.White.copy(alpha = .86f), fontSize = 12.sp)
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FeaturePill("Offline compiler")
-                        FeaturePill("Material 3")
-                        FeaturePill("Blocks + Code")
+                        FeaturePill("Templates")
+                        FeaturePill("Canvas preview")
+                        FeaturePill("Local storage")
                     }
                 }
             }
@@ -280,7 +431,7 @@ fun IdeStudioScreen(
                         Text("No Projects Yet", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "Tap '+ New App' to set App Name & Package Name, edit Java/XML files, and build signed APKs directly on your phone!",
+                            "Create a local Android project, edit its files, explore the visual canvas, and build when the on-device toolchain is ready.",
                             color = RaazColors.TextMuted,
                             fontSize = 12.sp
                         )
@@ -345,11 +496,7 @@ fun IdeStudioScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                IconButton(onClick = {
-                                    proj.deleteRecursively()
-                                    refreshTick++
-                                    Toast.makeText(context, "Deleted ${proj.name}", Toast.LENGTH_SHORT).show()
-                                }) {
+                                IconButton(onClick = { projectToDelete = proj }) {
                                     Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = RaazColors.RedNeon)
                                 }
                             }
@@ -362,8 +509,10 @@ fun IdeStudioScreen(
                 HomeUtilityScreen(
                     section = homeSection,
                     projects = projects,
+                    compilerReady = state.compilerReady,
                     onNewProject = { showCreateDialog = true },
-                    onOpenProject = { selectedProject = it }
+                    onOpenProject = { selectedProject = it },
+                    onSetupCompiler = { showToolchainDialog = true }
                 )
             }
             HomeBottomNavigation(active = homeSection, onSelect = { homeSection = it })
@@ -384,6 +533,26 @@ fun IdeStudioScreen(
                     selectedProject = proj
                     Toast.makeText(context, "Project '$appName' created!", Toast.LENGTH_SHORT).show()
                 }
+            }
+        )
+    }
+
+    projectToDelete?.let { project ->
+        AlertDialog(
+            onDismissRequest = { projectToDelete = null },
+            containerColor = RaazColors.CardElevated,
+            title = { Text("Delete ${project.name}?", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = { Text("This permanently removes the local project folder from this device.", color = RaazColors.TextMuted) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val deleted = project.deleteRecursively()
+                    projectToDelete = null
+                    refreshTick++
+                    Toast.makeText(context, if (deleted) "Project deleted" else "Could not delete project", Toast.LENGTH_SHORT).show()
+                }) { Text("Delete", color = RaazColors.RedNeon, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { projectToDelete = null }) { Text("Cancel", color = RaazColors.TextMuted) }
             }
         )
     }
@@ -457,33 +626,269 @@ private fun FeaturePill(label: String) {
 
 @Composable
 private fun HomeBottomNavigation(active: String, onSelect: (String) -> Unit) {
-    Row(Modifier.fillMaxWidth().background(Color(0xFF0A0718)).padding(horizontal = 8.dp, vertical = 7.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-        listOf("Home" to Icons.Rounded.Android, "Projects" to Icons.Rounded.Folder, "Build" to Icons.Rounded.Build, "Settings" to Icons.Rounded.Terminal).forEach { (label, icon) ->
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { onSelect(label) }.padding(horizontal = 9.dp)) {
-                Icon(icon, null, tint = if (active == label) RaazColors.CyanNeon else RaazColors.TextMuted, modifier = Modifier.size(20.dp))
-                Text(label, color = if (active == label) Color.White else RaazColors.TextMuted, fontSize = 10.sp)
-            }
+    val destinations = listOf(
+        "Home" to Lucide.House,
+        "Projects" to Lucide.Folder,
+        "Library" to Lucide.Package,
+        "Tools" to Lucide.Wrench,
+        "Settings" to Lucide.Settings2
+    )
+    NavigationBar(containerColor = Color(0xFF0A0718)) {
+        destinations.forEach { (label, icon) ->
+            NavigationBarItem(
+                selected = active == label,
+                onClick = { onSelect(label) },
+                icon = { Icon(icon, contentDescription = label) },
+                label = { Text(label, maxLines = 1) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = RaazColors.CyanNeon,
+                    selectedTextColor = Color.White,
+                    indicatorColor = RaazColors.VioletGlow.copy(alpha = 0.34f),
+                    unselectedIconColor = RaazColors.TextMuted,
+                    unselectedTextColor = RaazColors.TextMuted
+                )
+            )
         }
     }
 }
 
 @Composable
-private fun HomeUtilityScreen(section: String, projects: List<File>, onNewProject: () -> Unit, onOpenProject: (File) -> Unit) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
-        Text(section, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
-        Text(when (section) { "Projects" -> "All your Android projects"; "Build" -> "One-click offline APK pipeline"; else -> "Tune your RAAZ IDE experience" }, color = RaazColors.TextMuted, fontSize = 12.sp)
-        Spacer(Modifier.height(14.dp))
-        when (section) {
-            "Projects" -> {
-                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(RaazColors.VioletGlow).clickable { onNewProject() }.padding(14.dp)) { Text("＋  New Project", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
-                Spacer(Modifier.height(12.dp))
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) { items(projects, key = { it.absolutePath }) { proj -> NeonCard(Modifier.fillMaxWidth().clickable { onOpenProject(proj) }, cornerRadius = 14.dp, borderColor = RaazColors.IndigoBorder.copy(alpha = .6f)) { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Rounded.Android, null, tint = RaazColors.GreenNeon, modifier = Modifier.size(28.dp)); Spacer(Modifier.width(10.dp)); Column { Text(proj.name, color = Color.White, fontWeight = FontWeight.Bold); Text("Tap to open workspace", color = RaazColors.TextMuted, fontSize = 11.sp) } } } } }
-            }
-            "Build" -> {
-                NeonCard(Modifier.fillMaxWidth(), cornerRadius = 18.dp, borderColor = RaazColors.GreenNeon.copy(alpha = .6f), fillColors = listOf(Color(0xFF10392E), Color(0xFF0B1E20))) { Column(Modifier.padding(18.dp)) { Icon(Icons.Rounded.Build, null, tint = RaazColors.GreenNeon, modifier = Modifier.size(42.dp)); Spacer(Modifier.height(8.dp)); Text("Build Successful", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold); Text("aapt2 → ecj → d8 → apksigner", color = RaazColors.GreenSoft, fontSize = 12.sp); Spacer(Modifier.height(12.dp)); Text("Open a project and press BUILD APK to generate a signed APK.", color = Color.White.copy(alpha = .8f), fontSize = 12.sp) } }
-            }
-            else -> {
-                listOf("Material 3 dark theme", "Auto-save editor files", "Live preview enabled", "Bundled offline compiler", "Optional online NDK").forEach { item -> NeonCard(Modifier.fillMaxWidth().padding(vertical = 4.dp), cornerRadius = 12.dp, borderColor = RaazColors.IndigoBorder.copy(alpha = .5f)) { Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Rounded.CheckCircle, null, tint = RaazColors.GreenNeon, modifier = Modifier.size(21.dp)); Spacer(Modifier.width(10.dp)); Text(item, color = Color.White, fontSize = 13.sp) } } }
+private fun HomeUtilityScreen(
+    section: String,
+    projects: List<File>,
+    compilerReady: Boolean,
+    onNewProject: () -> Unit,
+    onOpenProject: (File) -> Unit,
+    onSetupCompiler: () -> Unit
+) {
+    val context = LocalContext.current
+    var projectQuery by remember { mutableStateOf("") }
+    var projectSort by remember { mutableStateOf("Recent") }
+    var libraryTab by remember { mutableStateOf("Widgets") }
+    var libraryQuery by remember { mutableStateOf("") }
+    var selectedWidget by remember { mutableStateOf<String?>(null) }
+    val visibleProjects = remember(projects, projectQuery, projectSort) {
+        val filtered = projects.filter { it.name.contains(projectQuery.trim(), ignoreCase = true) }
+        when (projectSort) {
+            "Name" -> filtered.sortedBy { it.name.lowercase() }
+            else -> filtered.sortedByDescending { it.lastModified() }
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Text(section, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
+            Text(
+                when (section) {
+                    "Projects" -> "Your local Android projects · ${projects.size} total"
+                    "Library" -> "Offline starter catalog · capabilities clearly marked"
+                    "Tools" -> "Device-aware build and project utilities"
+                    else -> "App identity and device preferences"
+                },
+                color = RaazColors.TextMuted,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(14.dp))
+            when (section) {
+                "Projects" -> {
+                    Box(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(RaazColors.VioletGlow).clickable { onNewProject() }
+                            .padding(14.dp)
+                    ) { Text("＋  New Project", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = projectQuery,
+                        onValueChange = { projectQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        leadingIcon = { Icon(Lucide.Search, contentDescription = null, tint = RaazColors.CyanNeon) },
+                        placeholder = { Text("Search projects", color = RaazColors.TextMuted) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = RaazColors.CyanNeon,
+                            unfocusedBorderColor = RaazColors.IndigoBorder
+                        )
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Recent", "Name").forEach { option ->
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50))
+                                    .background(if (projectSort == option) RaazColors.VioletGlow else RaazColors.CardDark)
+                                    .clickable { projectSort = option }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            ) { Text("Sort: $option", color = Color.White, fontSize = 11.sp) }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    if (visibleProjects.isEmpty()) {
+                        NeonCard(Modifier.fillMaxWidth(), borderColor = RaazColors.IndigoBorder.copy(alpha = .55f)) {
+                            Column(Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Lucide.Folder, contentDescription = null, tint = RaazColors.CyanNeon, modifier = Modifier.size(34.dp))
+                                Spacer(Modifier.height(8.dp))
+                                Text(if (projects.isEmpty()) "No projects yet" else "No matching projects", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text(if (projects.isEmpty()) "Create a local project to start building." else "Try a different project name.", color = RaazColors.TextMuted, fontSize = 12.sp)
+                            }
+                        }
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(visibleProjects, key = { it.absolutePath }) { project ->
+                                NeonCard(
+                                    Modifier.fillMaxWidth().clickable { onOpenProject(project) },
+                                    cornerRadius = 14.dp,
+                                    borderColor = RaazColors.IndigoBorder.copy(alpha = .6f)
+                                ) {
+                                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Lucide.Folder, contentDescription = null, tint = RaazColors.CyanNeon, modifier = Modifier.size(26.dp))
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(project.name, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("Local project · tap to open workspace", color = RaazColors.TextMuted, fontSize = 11.sp)
+                                        }
+                                        Icon(Icons.Rounded.ArrowUpward, contentDescription = "Open project", tint = RaazColors.TextSecondary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                "Library" -> {
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        listOf("Widgets", "Templates", "Blocks").forEach { tab ->
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50))
+                                    .background(if (libraryTab == tab) RaazColors.VioletGlow else RaazColors.CardDark)
+                                    .clickable { libraryTab = tab; selectedWidget = null }
+                                    .padding(horizontal = 13.dp, vertical = 8.dp)
+                            ) { Text(tab, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    when (libraryTab) {
+                        "Widgets" -> {
+                            OutlinedTextField(
+                                value = libraryQuery,
+                                onValueChange = { libraryQuery = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                leadingIcon = { Icon(Lucide.Search, contentDescription = null, tint = RaazColors.CyanNeon) },
+                                placeholder = { Text("Search starter widgets", color = RaazColors.TextMuted) },
+                                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = RaazColors.CyanNeon, unfocusedBorderColor = RaazColors.IndigoBorder)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text("6 widget types in the current visual-canvas palette", color = RaazColors.TextMuted, fontSize = 11.sp)
+                            val widgets = listOf("TextView", "Button", "ImageView", "EditText", "LinearLayout", "ScrollView")
+                                .filter { it.contains(libraryQuery.trim(), ignoreCase = true) }
+                            Spacer(Modifier.height(6.dp))
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                items(widgets) { widget ->
+                                    NeonCard(Modifier.fillMaxWidth().clickable { selectedWidget = if (selectedWidget == widget) null else widget }, cornerRadius = 12.dp) {
+                                        Column(Modifier.padding(12.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Lucide.Blocks, contentDescription = null, tint = RaazColors.CyanNeon, modifier = Modifier.size(20.dp))
+                                                Spacer(Modifier.width(9.dp))
+                                                Text(widget, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                                Text("Canvas", color = RaazColors.CyanNeon, fontSize = 10.sp)
+                                            }
+                                            if (selectedWidget == widget) {
+                                                Spacer(Modifier.height(7.dp))
+                                                Text("Available in the current designer palette. Designer-to-generated-app synchronization is still under development; this item is not advertised as a production code generator yet.", color = RaazColors.TextMuted, fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "Templates" -> {
+                            Text("Seven project templates are bundled locally. Create Project opens the existing template selector.", color = RaazColors.TextMuted, fontSize = 12.sp)
+                            Spacer(Modifier.height(10.dp))
+                            listOf("Neon Dark App", "Material Form", "Todo List", "Landing Page", "WebView App", "Counter App", "Native Bridge").forEach { template ->
+                                NeonCard(Modifier.fillMaxWidth().padding(bottom = 7.dp), cornerRadius = 12.dp) {
+                                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Lucide.Package, contentDescription = null, tint = RaazColors.PurpleNeon, modifier = Modifier.size(20.dp))
+                                        Spacer(Modifier.width(9.dp))
+                                        Text(template, color = Color.White, modifier = Modifier.weight(1f), fontSize = 13.sp)
+                                        Text("Included", color = RaazColors.GreenSoft, fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(RaazColors.VioletGlow).clickable { onNewProject() }.padding(12.dp), contentAlignment = Alignment.Center) {
+                                Text("Create from a template", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        else -> {
+                            NeonCard(Modifier.fillMaxWidth(), borderColor = RaazColors.AmberNeon.copy(alpha = .55f)) {
+                                Column(Modifier.padding(16.dp)) {
+                                    Text("Block workspace is experimental", color = Color.White, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("The current block canvas is not yet connected to validated code generation. It is intentionally not presented as a working program generator.", color = RaazColors.TextMuted, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                "Tools" -> {
+                    val toolchainStatus = remember(compilerReady) { ToolchainManager.getStatusReport(context) }
+                    NeonCard(
+                        Modifier.fillMaxWidth(),
+                        cornerRadius = 18.dp,
+                        borderColor = if (compilerReady) RaazColors.GreenNeon.copy(alpha = .6f) else RaazColors.AmberNeon.copy(alpha = .6f)
+                    ) {
+                        Column(Modifier.padding(16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Build, contentDescription = null, tint = if (compilerReady) RaazColors.GreenNeon else RaazColors.AmberNeon, modifier = Modifier.size(24.dp))
+                                Spacer(Modifier.width(9.dp))
+                                Column {
+                                    Text("On-device APK toolchain", color = Color.White, fontWeight = FontWeight.Bold)
+                                    Text(if (compilerReady) "Detected ready" else "Not ready / checking", color = if (compilerReady) RaazColors.GreenSoft else RaazColors.AmberNeon, fontSize = 11.sp)
+                                }
+                            }
+                            Spacer(Modifier.height(9.dp))
+                            Text(toolchainStatus, color = RaazColors.TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                            Spacer(Modifier.height(12.dp))
+                            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(RaazColors.VioletGlow).clickable { onSetupCompiler() }.padding(11.dp), contentAlignment = Alignment.Center) {
+                                Text("Manage / inspect toolchain", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    val projectBytes = projects.sumOf { project -> project.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
+                    NeonCard(Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
+                        Column(Modifier.padding(14.dp)) {
+                            Text("Local workspace", color = Color.White, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text("${projects.size} projects · ${StorageManager.formatSize(projectBytes)} in project files", color = RaazColors.TextSecondary, fontSize = 12.sp)
+                            Text("Projects stay in app-private storage on this device.", color = RaazColors.TextMuted, fontSize = 11.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    if (projects.isNotEmpty()) {
+                        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(RaazColors.CardElevated).clickable { onOpenProject(projects.maxByOrNull { it.lastModified() }!!) }.padding(12.dp)) {
+                            Text("Open most recently changed project", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        }
+                    }
+                }
+                else -> {
+                    NeonCard(Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            Text("RAAZ IDE", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("Build Your App Your Way.", color = RaazColors.CyanNeon, fontSize = 13.sp)
+                            Text("Application ID: com.raaz.ide", color = RaazColors.TextSecondary, fontSize = 12.sp)
+                            Text("Native Android · Kotlin · Jetpack Compose · Material 3 · min SDK 24", color = RaazColors.TextMuted, fontSize = 11.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(RaazColors.CardElevated)
+                            .clickable {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                                }
+                            }.padding(13.dp)
+                    ) { Text("Open Android app settings", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
+                }
             }
         }
     }
@@ -788,7 +1193,7 @@ private fun ProjectWorkspaceView(
             }
 
             WorkspaceTab.DESIGN -> {
-                VisualDesignerPanel(projectDir.name)
+                VisualDesignerPanel(projectDir)
             }
 
             WorkspaceTab.BLOCKS -> {
@@ -1381,5 +1786,3 @@ private fun findFirstFileByName(dir: File, targetName: String): File? {
     }
     return null
 }
-
-

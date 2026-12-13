@@ -3,6 +3,7 @@ build/
 */build/
 local.properties
 .idea/
+.kotlin/
 toolchain_work/
 toolchain_stage/
 releases/raaz-toolchain.zip

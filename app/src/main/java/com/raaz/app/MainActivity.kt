@@ -1,12 +1,8 @@
 package com.raaz.app
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,15 +22,12 @@ import com.raaz.sdk.RAAZSDK
 
 class MainActivity : ComponentActivity() {
     private lateinit var poller: SdkPoller
-    private val notifLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        // Initialize only app-private local storage. The optional Always-On SDK service is not
+        // started implicitly; the IDE remains usable without a network account or notification grant.
         RAAZSDK.initialize(this)
-        if (!RAAZSDK.isRunning()) RAAZSDK.start(this)
         poller = SdkPoller(applicationContext)
         setContent { RaazTheme { RaazIdeShell(poller) } }
     }
@@ -63,4 +56,3 @@ private fun RaazIdeShell(poller: SdkPoller) {
         }
     }
 }
-

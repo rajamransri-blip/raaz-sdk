@@ -13,4 +13,5 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "RAAZ-Always-On-SDK"
+include ':app'
 include ':raaz-sdk'
