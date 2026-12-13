@@ -79,3 +79,4 @@ private fun OnboardingFeature(icon: androidx.compose.ui.graphics.vector.ImageVec
         }
     }
 }
+
