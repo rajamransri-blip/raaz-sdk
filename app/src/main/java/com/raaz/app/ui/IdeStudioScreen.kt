@@ -129,7 +129,7 @@ private fun VisualDesignerPanel(projectName: String) {
                 Text("Widgets", color = RaazColors.CyanNeon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 palette.forEach { type ->
                     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(RaazColors.CardElevated)
-                        .pointerInput(type) { detectDragGestures(onDragStart = { dragType = type; dragOffset = Offset.Zero }, onDrag = { change, amount -> change.consumePositionChange(); dragOffset += amount }, onDragEnd = { widgets.add(DesignerWidget(type, (18 + dragOffset.x).coerceIn(4f, 155f), (50 + dragOffset.y).coerceIn(25f, 500f))); dragType = null }, onDragCancel = { dragType = null }) }
+                        .pointerInput(type) { detectDragGestures(onDragStart = { dragType = type; dragOffset = Offset.Zero }, onDrag = { change, amount -> dragOffset += amount }, onDragEnd = { widgets.add(DesignerWidget(type, (18 + dragOffset.x).coerceIn(4f, 155f), (50 + dragOffset.y).coerceIn(25f, 500f))); dragType = null }, onDragCancel = { dragType = null }) }
                         .clickable { widgets.add(DesignerWidget(type, 18f, 50f + widgets.size * 42f)) }.padding(7.dp), contentAlignment = Alignment.Center) {
                         Text(type, color = Color.White, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
