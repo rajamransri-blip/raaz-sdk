@@ -1000,7 +1000,7 @@ jobs:
                       }
                   }
                   File dir = StorageManager.getToolchainDir(context);
-                  String abi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length() > 0) ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
+                  String abi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0) ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
                   File f = new File(dir, abi.contains("64") ? "aapt2-arm64-v8a" : "aapt2-armeabi-v7a");
                   if (f.exists() && f.length() > 100000) {
                       f.setExecutable(true, false);
