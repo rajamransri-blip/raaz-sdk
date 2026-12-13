@@ -14,3 +14,12 @@
 - Removed the hard-coded release keystore password from the app Gradle file; release signing is not configured by default.
 - Prevented the optional background SDK service and notification permission prompt from starting implicitly.
 - Added build/offline/license documentation and corrected onboarding copy to identify unfinished block generation and broader layout-code generation work.
+
+## Unreleased — design-first native widget generation
+
+- Made Design the initial workspace tab while retaining Files and the manual editor as secondary workflows.
+- Expanded the icon-backed visual palette and native Java generator to 12 Android View types. Generation applies saved dp geometry, editable colors and text size, accessibility descriptions, padding, and visibility; generated buttons use a Java lambda click listener.
+- Persisted the new widget properties in `.raaz/design.json`, with defaults for existing saved designs.
+- Added generator tests for the new properties and invalid padding values.
+- Updated the README to distinguish the Compose canvas approximation from generated native Android code.
+- Nested layout hierarchy, functional event/block generation, XML layout generation, and ZIP project import/export remain unimplemented.

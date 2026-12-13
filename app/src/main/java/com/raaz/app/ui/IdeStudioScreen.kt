@@ -11,8 +11,6 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.unit.IntOffset
-import kotlin.math.roundToInt
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.horizontalScroll
@@ -49,6 +47,18 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.SmartButton
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ViewColumn
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.ToggleOn
+import androidx.compose.material.icons.rounded.Cached
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ArrowDropDownCircle
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -79,7 +89,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -137,20 +149,124 @@ private data class DesignerWidget(
     val type: String,
     val label: String,
     val x: Float,
-    val y: Float
+    val y: Float,
+    val widthDp: Int = -2,
+    val heightDp: Int = -2,
+    val textSizeSp: Float = 18f,
+    val textColor: String = "#1E1B4B",
+    val backgroundColor: String = "#E0E7FF",
+    val contentDescription: String = "",
+    val paddingDp: Int = 4,
+    val visible: Boolean = true
 )
+
+private data class DesignerPaletteItem(val type: String, val icon: ImageVector)
+
+private val designerPalette = listOf(
+    DesignerPaletteItem("TextView", Icons.Rounded.TextFields),
+    DesignerPaletteItem("Button", Icons.Rounded.SmartButton),
+    DesignerPaletteItem("ImageView", Icons.Rounded.Image),
+    DesignerPaletteItem("EditText", Icons.Rounded.Edit),
+    DesignerPaletteItem("LinearLayout", Icons.Rounded.ViewColumn),
+    DesignerPaletteItem("ScrollView", Icons.Rounded.SwapVert),
+    DesignerPaletteItem("CheckBox", Icons.Rounded.CheckBox),
+    DesignerPaletteItem("RadioButton", Icons.Rounded.RadioButtonChecked),
+    DesignerPaletteItem("Switch", Icons.Rounded.ToggleOn),
+    DesignerPaletteItem("ProgressBar", Icons.Rounded.Cached),
+    DesignerPaletteItem("SeekBar", Icons.Rounded.Tune),
+    DesignerPaletteItem("Spinner", Icons.Rounded.ArrowDropDownCircle)
+)
+
+private fun designerColor(value: String, fallback: Color): Color =
+    runCatching { Color(android.graphics.Color.parseColor(value)) }.getOrDefault(fallback)
+
+private fun defaultDesignerWidth(type: String): Int = when (type) {
+    "ImageView" -> 64
+    "LinearLayout", "ScrollView" -> 120
+    else -> -2
+}
+
+private fun defaultDesignerHeight(type: String): Int = when (type) {
+    "ImageView" -> 64
+    "LinearLayout", "ScrollView" -> 72
+    else -> -2
+}
+
+@Composable
+private fun DesignerWidgetPreview(widget: DesignerWidget) {
+    val textColor = designerColor(widget.textColor, Color(0xFF1E1B4B))
+    val background = designerColor(widget.backgroundColor, Color(0xFFE0E7FF))
+    val compactText = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+    when (widget.type) {
+        "TextView" -> Text(widget.label, color = textColor, fontSize = widget.textSizeSp.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = compactText)
+        "Button" -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Rounded.SmartButton, contentDescription = null, tint = textColor, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(widget.label, color = textColor, fontSize = widget.textSizeSp.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        "ImageView" -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center, modifier = Modifier.fillMaxSize()) {
+            Icon(Icons.Rounded.Image, contentDescription = widget.label, tint = textColor, modifier = Modifier.size(28.dp))
+            Text(widget.label, color = textColor, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        "EditText" -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Edit, contentDescription = null, tint = textColor.copy(alpha = .7f), modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(widget.label, color = textColor.copy(alpha = .75f), fontSize = widget.textSizeSp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        "LinearLayout" -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.ViewColumn, contentDescription = null, tint = textColor, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(widget.label, color = textColor, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        "ScrollView" -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.SwapVert, contentDescription = null, tint = textColor, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(widget.label, color = textColor, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        "CheckBox" -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.CheckBox, contentDescription = null, tint = textColor, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(widget.label, color = textColor, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        "RadioButton" -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.RadioButtonChecked, contentDescription = null, tint = textColor, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(widget.label, color = textColor, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        "Switch" -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(widget.label, color = textColor, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Icon(Icons.Rounded.ToggleOn, contentDescription = null, tint = textColor, modifier = Modifier.size(19.dp))
+        }
+        "ProgressBar" -> Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(widget.label, color = textColor, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(textColor.copy(alpha = .25f))) {
+                Box(Modifier.fillMaxWidth(.6f).height(5.dp).clip(CircleShape).background(textColor))
+            }
+        }
+        "SeekBar" -> Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(widget.label, color = textColor, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(textColor.copy(alpha = .25f))) {
+                Box(Modifier.fillMaxWidth(.5f).height(5.dp).clip(CircleShape).background(textColor))
+            }
+        }
+        "Spinner" -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(widget.label, color = textColor, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Icon(Icons.Rounded.ArrowDropDownCircle, contentDescription = null, tint = textColor, modifier = Modifier.size(18.dp))
+        }
+        else -> Text(widget.label, color = textColor, fontSize = widget.textSizeSp.sp)
+    }
+}
 
 @Composable
 private fun VisualDesignerPanel(projectDir: File, onSourceGenerated: (File, String) -> Unit) {
     val context = LocalContext.current
+    val density = LocalDensity.current.density
     val widgets = remember(projectDir.absolutePath) { mutableStateListOf<DesignerWidget>() }
     var panel by remember { mutableStateOf("View") }
     var dragType by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var selectedId by remember(projectDir.absolutePath) { mutableStateOf<String?>(null) }
     var loaded by remember(projectDir.absolutePath) { mutableStateOf(false) }
-    val palette = listOf("TextView", "Button", "ImageView", "EditText", "LinearLayout", "ScrollView")
-    val scope = rememberCoroutineScope()
 
     LaunchedEffect(projectDir.absolutePath) {
         val loadedWidgets = withContext(Dispatchers.IO) {
@@ -159,12 +275,22 @@ private fun VisualDesignerPanel(projectDir: File, onSourceGenerated: (File, Stri
                 val array = if (file.exists()) JSONArray(file.readText()) else JSONArray()
                 (0 until array.length()).mapNotNull { index ->
                     val item = array.optJSONObject(index) ?: return@mapNotNull null
+                    val type = item.optString("type", "TextView")
+                    val usesDp = item.optString("positionUnit") == "dp"
                     DesignerWidget(
                         id = item.optString("id").ifBlank { UUID.randomUUID().toString() },
-                        type = item.optString("type", "TextView"),
-                        label = item.optString("label", item.optString("type", "TextView")),
-                        x = item.optDouble("x", 18.0).toFloat(),
-                        y = item.optDouble("y", 50.0).toFloat()
+                        type = type,
+                        label = item.optString("label", type),
+                        x = (item.optDouble("x", 18.0).toFloat() / if (usesDp) 1f else density).coerceIn(0f, 2000f),
+                        y = (item.optDouble("y", 70.0).toFloat() / if (usesDp) 1f else density).coerceIn(0f, 3000f),
+                        widthDp = item.optInt("widthDp", defaultDesignerWidth(type)),
+                        heightDp = item.optInt("heightDp", defaultDesignerHeight(type)),
+                        textSizeSp = item.optDouble("textSizeSp", 18.0).toFloat(),
+                        textColor = item.optString("textColor", "#1E1B4B"),
+                        backgroundColor = item.optString("backgroundColor", "#E0E7FF"),
+                        contentDescription = item.optString("contentDescription", ""),
+                        paddingDp = item.optInt("paddingDp", 4).coerceIn(0, 128),
+                        visible = item.optBoolean("visible", true)
                     )
                 }
             }.getOrDefault(emptyList())
@@ -178,7 +304,21 @@ private fun VisualDesignerPanel(projectDir: File, onSourceGenerated: (File, Stri
         if (loaded) {
             val serialized = JSONArray().apply {
                 widgets.forEach { item ->
-                    put(JSONObject().put("id", item.id).put("type", item.type).put("label", item.label).put("x", item.x).put("y", item.y))
+                    put(JSONObject()
+                        .put("id", item.id)
+                        .put("type", item.type)
+                        .put("label", item.label)
+                        .put("x", item.x)
+                        .put("y", item.y)
+                        .put("positionUnit", "dp")
+                        .put("widthDp", item.widthDp)
+                        .put("heightDp", item.heightDp)
+                        .put("textSizeSp", item.textSizeSp)
+                        .put("textColor", item.textColor)
+                        .put("backgroundColor", item.backgroundColor)
+                        .put("contentDescription", item.contentDescription)
+                        .put("paddingDp", item.paddingDp)
+                        .put("visible", item.visible))
                 }
             }.toString(2)
             withContext(Dispatchers.IO) {
@@ -190,19 +330,34 @@ private fun VisualDesignerPanel(projectDir: File, onSourceGenerated: (File, Stri
         }
     }
 
-    fun addWidget(type: String, x: Float = 18f, y: Float = 50f) {
+    fun addWidget(type: String, x: Float = 18f, y: Float = 70f) {
         val defaultLabel = when (type) {
             "EditText" -> "Enter text"
             "ImageView" -> "Image"
+            "LinearLayout" -> "Vertical layout"
+            "ScrollView" -> "Scroll container"
             else -> type
         }
-        val newWidget = DesignerWidget(UUID.randomUUID().toString(), type, defaultLabel, x.coerceIn(4f, 155f), y.coerceIn(25f, 450f))
+        val newWidget = DesignerWidget(
+            id = UUID.randomUUID().toString(),
+            type = type,
+            label = defaultLabel,
+            x = x.coerceIn(4f, 155f),
+            y = y.coerceIn(60f, 390f),
+            widthDp = defaultDesignerWidth(type),
+            heightDp = defaultDesignerHeight(type)
+        )
         widgets.add(newWidget)
         selectedId = newWidget.id
     }
 
+    fun updateWidget(widgetId: String, transform: (DesignerWidget) -> DesignerWidget) {
+        val index = widgets.indexOfFirst { it.id == widgetId }
+        if (index >= 0) widgets[index] = transform(widgets[index])
+    }
+
     val selectedWidget = widgets.firstOrNull { it.id == selectedId }
-    Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp).verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Visual Designer", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
@@ -211,7 +366,23 @@ private fun VisualDesignerPanel(projectDir: File, onSourceGenerated: (File, Stri
             TextButton(onClick = {
                 val result = DesignerJavaGenerator.generate(
                     readPackageFromManifest(projectDir),
-                    widgets.map { DesignerWidgetSpec(it.type, it.label, it.x, it.y) }
+                    widgets.map {
+                        DesignerWidgetSpec(
+                            id = it.id,
+                            type = it.type,
+                            label = it.label,
+                            x = it.x,
+                            y = it.y,
+                            widthDp = it.widthDp,
+                            heightDp = it.heightDp,
+                            textSizeSp = it.textSizeSp,
+                            textColor = it.textColor,
+                            backgroundColor = it.backgroundColor,
+                            contentDescription = it.contentDescription,
+                            paddingDp = it.paddingDp,
+                            visible = it.visible
+                        )
+                    }
                 )
                 when (result) {
                     is DesignerGenerationResult.Success -> {
@@ -250,24 +421,29 @@ private fun VisualDesignerPanel(projectDir: File, onSourceGenerated: (File, Stri
                 }
             }
         } else {
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Column(Modifier.width(82.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().height(390.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.width(92.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Widgets", color = RaazColors.CyanNeon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    palette.forEach { type ->
+                    designerPalette.forEach { paletteItem ->
                         Box(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(RaazColors.CardElevated)
-                                .pointerInput(type) {
+                                .pointerInput(paletteItem.type) {
                                     detectDragGestures(
-                                        onDragStart = { dragType = type; dragOffset = Offset.Zero },
-                                        onDrag = { _, amount -> dragOffset += amount },
-                                        onDragEnd = { addWidget(type, 18f + dragOffset.x, 50f + dragOffset.y); dragType = null },
+                                        onDragStart = { dragType = paletteItem.type; dragOffset = Offset.Zero },
+                                        onDrag = { _, amount -> dragOffset += Offset(amount.x / density, amount.y / density) },
+                                        onDragEnd = { addWidget(paletteItem.type, 18f + dragOffset.x, 70f + dragOffset.y); dragType = null },
                                         onDragCancel = { dragType = null }
                                     )
                                 }
-                                .clickable { addWidget(type, 18f, 50f + widgets.size * 42f) }
-                                .padding(7.dp),
+                                .clickable { addWidget(paletteItem.type, 18f, 70f + widgets.size * 38f) }
+                                .padding(horizontal = 5.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center
-                        ) { Text(type, color = Color.White, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Icon(paletteItem.icon, contentDescription = paletteItem.type, tint = RaazColors.CyanNeon, modifier = Modifier.size(19.dp))
+                                Text(paletteItem.type, color = Color.White, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 }
                 Box(
@@ -278,16 +454,19 @@ private fun VisualDesignerPanel(projectDir: File, onSourceGenerated: (File, Stri
                     Column(Modifier.padding(7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(projectDir.name, color = RaazColors.TextMuted, fontSize = 10.sp)
                         Box(
-                            Modifier.padding(top = 7.dp).widthIn(min = 150.dp, max = 205.dp).height(420.dp)
+                            Modifier.padding(top = 7.dp).widthIn(min = 150.dp, max = 205.dp).height(360.dp)
                                 .clip(RoundedCornerShape(18.dp)).background(Color(0xFFF8FAFC))
                                 .border(3.dp, Color(0xFF475569), RoundedCornerShape(18.dp))
                         ) {
                             Text("Preview", color = Color(0xFF64748B), modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp), fontSize = 11.sp)
-                            widgets.forEach { item ->
+                            widgets.filter { it.visible }.forEach { item ->
+                                var widgetModifier = Modifier.offset(x = item.x.dp, y = item.y.dp)
+                                if (item.widthDp > 0) widgetModifier = widgetModifier.width(item.widthDp.dp)
+                                if (item.heightDp > 0) widgetModifier = widgetModifier.height(item.heightDp.dp)
                                 Box(
-                                    Modifier.offset { IntOffset(item.x.roundToInt(), item.y.roundToInt()) }
+                                    widgetModifier
                                         .clip(RoundedCornerShape(5.dp))
-                                        .background(if (item.id == selectedId) Color(0xFFC4B5FD) else Color(0xFFE0E7FF))
+                                        .background(designerColor(item.backgroundColor, Color(0xFFE0E7FF)))
                                         .border(if (item.id == selectedId) 1.dp else 0.dp, if (item.id == selectedId) Color(0xFF7C3AED) else Color.Transparent, RoundedCornerShape(5.dp))
                                         .pointerInput(item.id) {
                                             detectDragGestures(
@@ -296,14 +475,20 @@ private fun VisualDesignerPanel(projectDir: File, onSourceGenerated: (File, Stri
                                                     val index = widgets.indexOfFirst { it.id == item.id }
                                                     if (index >= 0) {
                                                         val current = widgets[index]
-                                                        widgets[index] = current.copy(x = (current.x + amount.x).coerceIn(4f, 155f), y = (current.y + amount.y).coerceIn(25f, 390f))
+                                                        widgets[index] = current.copy(
+                                                            x = (current.x + amount.x / density).coerceIn(4f, 155f),
+                                                            y = (current.y + amount.y / density).coerceIn(60f, 390f)
+                                                        )
                                                     }
                                                 }
                                             )
                                         }
                                         .clickable { selectedId = item.id }
-                                        .padding(horizontal = 7.dp, vertical = 5.dp)
-                                ) { Text(item.label, color = Color(0xFF1E1B4B), fontSize = 10.sp, maxLines = 1) }
+                                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(Modifier.padding(item.paddingDp.dp)) { DesignerWidgetPreview(item) }
+                                }
                             }
                             if (widgets.isEmpty()) Text("Tap a widget to place it", color = Color(0xFF64748B), modifier = Modifier.align(Alignment.Center), fontSize = 12.sp)
                         }
@@ -312,21 +497,70 @@ private fun VisualDesignerPanel(projectDir: File, onSourceGenerated: (File, Stri
             }
             selectedWidget?.let { widget ->
                 Spacer(Modifier.height(8.dp))
-                Text("${widget.type} · ${widget.id.take(8)}", color = RaazColors.TextSecondary, fontSize = 10.sp)
+                Text("Properties · ${widget.type} · ${widget.id.take(8)}", color = RaazColors.TextSecondary, fontSize = 10.sp)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(
                         value = widget.label,
-                        onValueChange = { value ->
-                            val index = widgets.indexOfFirst { it.id == widget.id }
-                            if (index >= 0) widgets[index] = widgets[index].copy(label = value)
-                        },
+                        onValueChange = { value -> updateWidget(widget.id) { it.copy(label = value) } },
                         modifier = Modifier.weight(1f),
-                        label = { Text("Preview label") },
+                        label = { Text(if (widget.type == "EditText") "Hint text" else "Text / label") },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = RaazColors.CyanNeon, unfocusedBorderColor = RaazColors.IndigoBorder)
                     )
                     IconButton(onClick = { widgets.removeAll { it.id == widget.id }; selectedId = null }) {
                         Icon(Icons.Rounded.Delete, contentDescription = "Delete selected widget", tint = RaazColors.RedNeon)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = widget.widthDp.toString(),
+                        onValueChange = { it.toIntOrNull()?.takeIf { value -> value == -2 || value in 1..2000 }?.let { value -> updateWidget(widget.id) { current -> current.copy(widthDp = value) } } },
+                        modifier = Modifier.weight(1f), label = { Text("Width dp") }, singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = RaazColors.CyanNeon, unfocusedBorderColor = RaazColors.IndigoBorder)
+                    )
+                    OutlinedTextField(
+                        value = widget.heightDp.toString(),
+                        onValueChange = { it.toIntOrNull()?.takeIf { value -> value == -2 || value in 1..2000 }?.let { value -> updateWidget(widget.id) { current -> current.copy(heightDp = value) } } },
+                        modifier = Modifier.weight(1f), label = { Text("Height dp") }, singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = RaazColors.CyanNeon, unfocusedBorderColor = RaazColors.IndigoBorder)
+                    )
+                    TextButton(onClick = { updateWidget(widget.id) { it.copy(widthDp = -2, heightDp = -2) } }) { Text("Wrap", color = RaazColors.CyanNeon, fontSize = 11.sp) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = widget.textSizeSp.toString(),
+                        onValueChange = { it.toFloatOrNull()?.let { value -> updateWidget(widget.id) { current -> current.copy(textSizeSp = value) } } },
+                        modifier = Modifier.weight(.65f), label = { Text("Text sp") }, singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = RaazColors.CyanNeon, unfocusedBorderColor = RaazColors.IndigoBorder)
+                    )
+                    OutlinedTextField(
+                        value = widget.textColor,
+                        onValueChange = { value -> updateWidget(widget.id) { it.copy(textColor = value) } },
+                        modifier = Modifier.weight(1f), label = { Text("Text #HEX") }, singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = RaazColors.CyanNeon, unfocusedBorderColor = RaazColors.IndigoBorder)
+                    )
+                    OutlinedTextField(
+                        value = widget.backgroundColor,
+                        onValueChange = { value -> updateWidget(widget.id) { it.copy(backgroundColor = value) } },
+                        modifier = Modifier.weight(1f), label = { Text("Fill #HEX") }, singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = RaazColors.CyanNeon, unfocusedBorderColor = RaazColors.IndigoBorder)
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = widget.contentDescription,
+                        onValueChange = { value -> updateWidget(widget.id) { it.copy(contentDescription = value) } },
+                        modifier = Modifier.weight(1f), label = { Text("Accessibility description") }, singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = RaazColors.CyanNeon, unfocusedBorderColor = RaazColors.IndigoBorder)
+                    )
+                    OutlinedTextField(
+                        value = widget.paddingDp.toString(),
+                        onValueChange = { it.toIntOrNull()?.takeIf { value -> value in 0..128 }?.let { value -> updateWidget(widget.id) { current -> current.copy(paddingDp = value) } } },
+                        modifier = Modifier.width(105.dp), label = { Text("Padding dp") }, singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = RaazColors.CyanNeon, unfocusedBorderColor = RaazColors.IndigoBorder)
+                    )
+                    TextButton(onClick = { updateWidget(widget.id) { it.copy(visible = !it.visible) } }) {
+                        Text(if (widget.visible) "Visible" else "Hidden", color = if (widget.visible) RaazColors.CyanNeon else RaazColors.AmberNeon, fontSize = 11.sp)
                     }
                 }
             }
@@ -924,15 +1158,18 @@ private fun HomeUtilityScreen(
 
 @Composable
 private fun BlocksPanel(projectName: String) {
-    val blocks = remember { mutableStateListOf("when App starts", "set TextView1 text to", "if isOnline()", "show Toast") }
-    val colors = listOf(RaazColors.PurpleNeon, RaazColors.VioletGlow, RaazColors.CyanNeon, RaazColors.GreenNeon, RaazColors.AmberNeon)
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-        Text("Blocks · $projectName", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-        Text("Tap a block to add it to your logic canvas", color = RaazColors.TextMuted, fontSize = 11.sp)
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.width(86.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) { listOf("Logic", "Loops", "Math", "Text", "Lists", "Variables", "Functions", "UI", "Events").forEachIndexed { i, item -> Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors[i % colors.size].copy(alpha=.8f)).clickable { blocks.add(item) }.padding(8.dp)) { Text(item, color = Color.White, fontSize = 10.sp) } } }
-            Column(Modifier.weight(1f).fillMaxSize().clip(RoundedCornerShape(14.dp)).background(Color(0xFF0C0A18)).padding(10.dp)) { Text("Logic canvas", color = RaazColors.CyanNeon, fontWeight = FontWeight.Bold, fontSize = 12.sp); Spacer(Modifier.height(8.dp)); blocks.forEachIndexed { i, block -> Box(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(7.dp)).background(colors[i % colors.size]).padding(10.dp)) { Text(block, color = Color.White, fontSize = 12.sp) } }; Spacer(Modifier.weight(1f)); Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(RaazColors.GreenNeon).clickable { }.padding(12.dp), contentAlignment = Alignment.Center) { Text("▶  Run Blocks", color = Color.White, fontWeight = FontWeight.Bold) } }
+    Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Logic blocks · $projectName", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+        NeonCard(Modifier.fillMaxWidth(), borderColor = RaazColors.AmberNeon.copy(alpha = .55f)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Lucide.Blocks, contentDescription = null, tint = RaazColors.CyanNeon, modifier = Modifier.size(28.dp))
+                Text("Block execution is not enabled yet", color = Color.White, fontWeight = FontWeight.Bold)
+                Text(
+                    "The block-to-Java generator and saved event connections are the next Sketchware-style milestone. No sample blocks are shown as runnable until they generate real code.",
+                    color = RaazColors.TextMuted,
+                    fontSize = 12.sp
+                )
+            }
         }
     }
 }
@@ -947,7 +1184,7 @@ private fun ProjectWorkspaceView(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var activeTab by remember { mutableStateOf(WorkspaceTab.FILES) }
+    var activeTab by remember { mutableStateOf(WorkspaceTab.DESIGN) }
     var currentDir by remember(projectDir.absolutePath) { mutableStateOf(projectDir) }
     var dirTick by remember { mutableIntStateOf(0) }
 

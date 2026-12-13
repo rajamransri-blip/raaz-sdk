@@ -1,28 +1,33 @@
 # RAAZ IDE
 
-**Build Your App Your Way.**
+**Design Android apps visually, then inspect or edit the generated source.**
 
-RAAZ IDE is a native Android Studio project for a mobile-first app-building environment. The application uses Kotlin, Jetpack Compose, Material 3, a dark purple/electric-blue theme, and local project storage. Its core IDE flows do not require sign-in, a cloud database, or an online account.
+RAAZ IDE is a native Android app-building workspace built with Kotlin, Jetpack Compose, Material 3, a dark theme, and Lucide icons. Projects are stored locally on the device.
 
 ## Current implementation
 
 | Area | Available now |
 |---|---|
-| App shell | Native Compose app with Home, Projects, Library, Tools, and Settings navigation |
-| Projects | Bundled project templates, local project workspace, search, recent/name sort, delete confirmation |
-| Visual canvas | Six palette types; add, drag, select, edit preview labels, delete, and persist component records per project in `.raaz/design.json`; Generate Java emits native TextView, Button, and EditText views with saved positions and a default button Toast |
-| Toolchain | Device-aware status and explicit setup flow; the project uses the repository's `:raaz-sdk` source module |
-| Design system | Material 3 dark theme and Lucide icon vectors |
+| Workspace | The Design tab opens first. Files and the manual code editor remain available as secondary tools. |
+| Visual designer | An icon-backed palette offers TextView, Button, ImageView, EditText, LinearLayout, ScrollView, CheckBox, RadioButton, Switch, ProgressBar, SeekBar, and Spinner. Users can add, drag, select, label, resize, and delete widgets. |
+| Widget properties | The canvas stores dp positions, width and height, text size, text and fill colors, accessibility description, padding, and visibility in each project's `.raaz/design.json`. Older saved positions are migrated from pixels to dp when loaded. |
+| Java generation | Generate Java writes an Activity using Android native Views for all 12 palette types. It carries saved position and supported widget properties into the source. Buttons get a Java lambda click listener with a Toast action. |
+| Manual source editing | Users can inspect and edit project source files separately from the visual workflow. Replacing an existing `MainActivity.java` uses the app's confirmation and backup flow. |
+| Project workspace | Local templates, file browsing, project search and sorting, toolchain status, and an on-device build flow are present. |
+
+The canvas uses Compose previews to represent the native widgets. Java generation writes native Android `View` code positioned in a root `FrameLayout`; the generated source is real editable Java, not XML or a mock source listing.
 
 ## Deliberate limitations
 
-This is an incremental implementation, not the complete IDE described in the supplied project brief. Designer Java generation currently supports only TextView, Button, and EditText; selecting ImageView, LinearLayout, or ScrollView prevents generation with an explicit unsupported-widget message. The generated Activity uses Android Views and saved canvas coordinates; it does not yet produce XML layouts or nested layout hierarchies. Replacing `MainActivity.java` requires confirmation and creates a source backup in `.raaz/backups`. Block-to-code generation, robust SDK package management, ZIP import/export, Room-backed project metadata, signing-key management, and broader widget support remain future work. The Library screen identifies canvas-only widgets and experimental block features accordingly.
+This is an incremental IDE implementation. The designer does not yet represent parent-child layout relationships, so generated layout containers are currently empty and widgets are positioned as flat children of the root frame. It does not generate XML layouts. The canvas preview is an approximation and does not execute the target Android app inside the designer.
 
-The app uses `com.raaz.ide` as its application ID while retaining `com.raaz.app` as its Kotlin namespace. This is a new install identity compared with earlier builds using `com.raaz.app`; app-private data from that old package will not migrate automatically.
+The Events, Logic, and Drawables designer panels display an unavailable status instead of pretending to generate behavior. Block-to-Java generation, ZIP project import/export, nested layout editing, and broader build/project management workflows are not implemented yet. The ImageView generator uses the Android gallery placeholder resource until a project image-binding workflow exists.
 
-## Build
+The app uses `com.raaz.ide` as its application ID while retaining `com.raaz.app` as its Kotlin namespace. App-private data from older builds using `com.raaz.app` does not migrate automatically.
 
-The reproducible debug build requires JDK 17 or newer, Android SDK Platform 34, Build Tools 34.0.0, and network access for first-time Gradle dependency resolution. Run:
+## Build and tests
+
+The debug build requires JDK 17 or newer, Android SDK Platform 34, Build Tools 34.0.0, and network access for first-time Gradle dependency resolution. Run:
 
 ```bash
 export ANDROID_HOME="$HOME/Android/Sdk"
@@ -30,8 +35,8 @@ export ANDROID_SDK_ROOT="$ANDROID_HOME"
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. See [BUILD_GUIDE.md](BUILD_GUIDE.md) and [OFFLINE_SETUP.md](OFFLINE_SETUP.md) for details.
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. See [BUILD_GUIDE.md](BUILD_GUIDE.md) and [OFFLINE_SETUP.md](OFFLINE_SETUP.md) for setup details.
 
 ## Repository modules and notices
 
-`:app` is the native IDE, and `:raaz-sdk` provides local compiler/storage integration. Bundled project template archives are under `app/src/main/assets/templates`. Third-party and pre-existing asset notices are summarized in [ASSET_LICENSES.md](ASSET_LICENSES.md); incremental changes are recorded in [CHANGELOG.md](CHANGELOG.md).
+`:app` is the native IDE, and `:raaz-sdk` provides local compiler and storage integration. Bundled project template archives are under `app/src/main/assets/templates`. Third-party and pre-existing asset notices are summarized in [ASSET_LICENSES.md](ASSET_LICENSES.md). Project changes are recorded in [CHANGELOG.md](CHANGELOG.md).
