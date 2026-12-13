@@ -96,6 +96,7 @@ import java.io.File
 private enum class WorkspaceTab(val label: String) {
     FILES("Files"),
     DESIGN("Design"),
+    BLOCKS("Blocks"),
     EDITOR("Editor"),
     CONSOLE("Build Log")
 }
@@ -189,6 +190,9 @@ fun IdeStudioScreen(
             }
         )
     } else {
+        var homeSection by remember { mutableStateOf("Home") }
+        Column(Modifier.fillMaxSize()) {
+            if (homeSection == "Home") {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -229,6 +233,25 @@ fun IdeStudioScreen(
             }
 
             Spacer(Modifier.height(12.dp))
+
+            NeonCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 18.dp,
+                borderColor = RaazColors.CyanNeon.copy(alpha = .45f),
+                fillColors = listOf(Color(0xFF12389C), Color(0xFF26106C))
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Create Your App", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("Visually & Easily", color = RaazColors.CyanNeon, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("Drag • Drop • Build", color = Color.White.copy(alpha = .86f), fontSize = 12.sp)
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FeaturePill("Offline compiler")
+                        FeaturePill("Material 3")
+                        FeaturePill("Blocks + Code")
+                    }
+                }
+            }
 
             Spacer(Modifier.height(14.dp))
 
@@ -335,7 +358,17 @@ fun IdeStudioScreen(
                 }
             }
         }
-    }
+            } else {
+                HomeUtilityScreen(
+                    section = homeSection,
+                    projects = projects,
+                    onNewProject = { showCreateDialog = true },
+                    onOpenProject = { selectedProject = it }
+                )
+            }
+            HomeBottomNavigation(active = homeSection, onSelect = { homeSection = it })
+        }
+
 
     // Create New Project Dialog (AIDE / Sketchware Style)
     if (showCreateDialog) {
@@ -413,6 +446,61 @@ fun IdeStudioScreen(
                 }
             }
         )
+    }
+}
+
+
+@Composable
+private fun FeaturePill(label: String) {
+    Box(Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = .12f)).padding(horizontal = 8.dp, vertical = 5.dp)) { Text(label, color = Color.White, fontSize = 9.sp) }
+}
+
+@Composable
+private fun HomeBottomNavigation(active: String, onSelect: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().background(Color(0xFF0A0718)).padding(horizontal = 8.dp, vertical = 7.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+        listOf("Home" to Icons.Rounded.Android, "Projects" to Icons.Rounded.Folder, "Build" to Icons.Rounded.Build, "Settings" to Icons.Rounded.Terminal).forEach { (label, icon) ->
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { onSelect(label) }.padding(horizontal = 9.dp)) {
+                Icon(icon, null, tint = if (active == label) RaazColors.CyanNeon else RaazColors.TextMuted, modifier = Modifier.size(20.dp))
+                Text(label, color = if (active == label) Color.White else RaazColors.TextMuted, fontSize = 10.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeUtilityScreen(section: String, projects: List<File>, onNewProject: () -> Unit, onOpenProject: (File) -> Unit) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Text(section, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
+        Text(when (section) { "Projects" -> "All your Android projects"; "Build" -> "One-click offline APK pipeline"; else -> "Tune your RAAZ IDE experience" }, color = RaazColors.TextMuted, fontSize = 12.sp)
+        Spacer(Modifier.height(14.dp))
+        when (section) {
+            "Projects" -> {
+                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(RaazColors.VioletGlow).clickable { onNewProject() }.padding(14.dp)) { Text("＋  New Project", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+                Spacer(Modifier.height(12.dp))
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) { items(projects, key = { it.absolutePath }) { proj -> NeonCard(Modifier.fillMaxWidth().clickable { onOpenProject(proj) }, cornerRadius = 14.dp, borderColor = RaazColors.IndigoBorder.copy(alpha = .6f)) { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Rounded.Android, null, tint = RaazColors.GreenNeon, modifier = Modifier.size(28.dp)); Spacer(Modifier.width(10.dp)); Column { Text(proj.name, color = Color.White, fontWeight = FontWeight.Bold); Text("Tap to open workspace", color = RaazColors.TextMuted, fontSize = 11.sp) } } } } }
+            }
+            "Build" -> {
+                NeonCard(Modifier.fillMaxWidth(), cornerRadius = 18.dp, borderColor = RaazColors.GreenNeon.copy(alpha = .6f), fillColors = listOf(Color(0xFF10392E), Color(0xFF0B1E20))) { Column(Modifier.padding(18.dp)) { Icon(Icons.Rounded.Build, null, tint = RaazColors.GreenNeon, modifier = Modifier.size(42.dp)); Spacer(Modifier.height(8.dp)); Text("Build Successful", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold); Text("aapt2 → ecj → d8 → apksigner", color = RaazColors.GreenSoft, fontSize = 12.sp); Spacer(Modifier.height(12.dp)); Text("Open a project and press BUILD APK to generate a signed APK.", color = Color.White.copy(alpha = .8f), fontSize = 12.sp) } }
+            }
+            else -> {
+                listOf("Material 3 dark theme", "Auto-save editor files", "Live preview enabled", "Bundled offline compiler", "Optional online NDK").forEach { item -> NeonCard(Modifier.fillMaxWidth().padding(vertical = 4.dp), cornerRadius = 12.dp, borderColor = RaazColors.IndigoBorder.copy(alpha = .5f)) { Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Rounded.CheckCircle, null, tint = RaazColors.GreenNeon, modifier = Modifier.size(21.dp)); Spacer(Modifier.width(10.dp)); Text(item, color = Color.White, fontSize = 13.sp) } } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BlocksPanel(projectName: String) {
+    val blocks = remember { mutableStateListOf("when App starts", "set TextView1 text to", "if isOnline()", "show Toast") }
+    val colors = listOf(RaazColors.PurpleNeon, RaazColors.VioletGlow, RaazColors.CyanNeon, RaazColors.GreenNeon, RaazColors.AmberNeon)
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+        Text("Blocks · $projectName", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+        Text("Tap a block to add it to your logic canvas", color = RaazColors.TextMuted, fontSize = 11.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.width(86.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) { listOf("Logic", "Loops", "Math", "Text", "Lists", "Variables", "Functions", "UI", "Events").forEachIndexed { i, item -> Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors[i % colors.size].copy(alpha=.8f)).clickable { blocks.add(item) }.padding(8.dp)) { Text(item, color = Color.White, fontSize = 10.sp) } } }
+            Column(Modifier.weight(1f).fillMaxSize().clip(RoundedCornerShape(14.dp)).background(Color(0xFF0C0A18)).padding(10.dp)) { Text("Logic canvas", color = RaazColors.CyanNeon, fontWeight = FontWeight.Bold, fontSize = 12.sp); Spacer(Modifier.height(8.dp)); blocks.forEachIndexed { i, block -> Box(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(7.dp)).background(colors[i % colors.size]).padding(10.dp)) { Text(block, color = Color.White, fontSize = 12.sp) } }; Spacer(Modifier.weight(1f)); Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(RaazColors.GreenNeon).clickable { }.padding(12.dp), contentAlignment = Alignment.Center) { Text("▶  Run Blocks", color = Color.White, fontWeight = FontWeight.Bold) } }
+        }
     }
 }
 
@@ -562,6 +650,7 @@ private fun ProjectWorkspaceView(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -569,7 +658,7 @@ private fun ProjectWorkspaceView(
                 val active = tab == activeTab
                 Box(
                     modifier = Modifier
-                        .weight(1f)
+                        .widthIn(min = 78.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (active) RaazColors.VioletGlow else RaazColors.CardDark)
                         .border(
@@ -700,6 +789,10 @@ private fun ProjectWorkspaceView(
 
             WorkspaceTab.DESIGN -> {
                 VisualDesignerPanel(projectDir.name)
+            }
+
+            WorkspaceTab.BLOCKS -> {
+                BlocksPanel(projectDir.name)
             }
 
             WorkspaceTab.EDITOR -> {
