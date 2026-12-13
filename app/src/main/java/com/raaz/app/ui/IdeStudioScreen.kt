@@ -368,7 +368,7 @@ fun IdeStudioScreen(
             }
             HomeBottomNavigation(active = homeSection, onSelect = { homeSection = it })
         }
-
+    }
 
     // Create New Project Dialog (AIDE / Sketchware Style)
     if (showCreateDialog) {
