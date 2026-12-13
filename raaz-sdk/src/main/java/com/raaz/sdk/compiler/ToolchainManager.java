@@ -60,14 +60,15 @@ public class ToolchainManager {
 
     public static boolean isToolchainReady(Context context) {
         File aapt2 = getAapt2Executable(context);
+        File androidJar = getAndroidJar(context);
         return REQUIRED_VERSION.equals(getInstalledVersion(context))
-                && aapt2 != null && aapt2.exists()
-                && getEcjDex(context).length() > 200000
-                && getD8Dex(context).length() > 500000
-                && getApkSignerDex(context).length() > 100000
-                && getAndroidJar(context).length() > 5000000
-                && getSigningKeyPk8(context).length() > 100
-                && getSigningCertPem(context).length() > 100;
+                && aapt2 != null && aapt2.isFile() && aapt2.canRead()
+                && getEcjDex(context).isFile() && getEcjDex(context).length() > 200000
+                && getD8Dex(context).isFile() && getD8Dex(context).length() > 500000
+                && getApkSignerDex(context).isFile() && getApkSignerDex(context).length() > 100000
+                && androidJar.isFile() && androidJar.canRead() && androidJar.length() > 5000000
+                && getSigningKeyPk8(context).isFile() && getSigningKeyPk8(context).length() > 100
+                && getSigningCertPem(context).isFile() && getSigningCertPem(context).length() > 100;
     }
 
     public static String getStatusReport(Context context) {
@@ -92,36 +93,43 @@ public class ToolchainManager {
         File zipFile = null;
         try {
             RaazConfig cfg = RaazConfig.load(context);
-            String urlStr = (customUrl != null && !customUrl.trim().isEmpty())
-                    ? customUrl.trim() : cfg.toolchainZipUrl;
-            if (urlStr == null || urlStr.isEmpty()) {
-                STATUS = "Missing URL";
-                return "Toolchain URL not set. Use:\n/setup_compiler https://.../raaz-toolchain.zip";
-            }
-
-            LogManager.log("COMPILER", "Downloading v" + REQUIRED_VERSION + " toolchain: " + urlStr);
             File tcDir = StorageManager.getToolchainDir(context);
-            // Clean old incompatible toolchain files first
-            File[] oldFiles = tcDir.listFiles();
-            if (oldFiles != null) {
-                for (File old : oldFiles) {
-                    old.setWritable(true);
-                    old.delete();
+            InputStream in = null;
+            boolean bundled = false;
+
+            // The Studio APK bundles the verified toolchain so builds work offline.
+            if (customUrl == null || customUrl.trim().isEmpty()) {
+                try {
+                    in = context.getAssets().open("raaz-toolchain.zip");
+                    bundled = true;
+                    LogManager.log("COMPILER", "Installing bundled offline toolchain v" + REQUIRED_VERSION);
+                } catch (Exception ignored) {
+                    // Older APKs may not contain the asset; use the configured URL below.
                 }
             }
 
-            zipFile = new File(tcDir, "raaz-toolchain.zip");
-            conn = (HttpURLConnection) new URL(urlStr).openConnection();
-            conn.setInstanceFollowRedirects(true);
-            conn.setConnectTimeout(20000);
-            conn.setReadTimeout(120000);
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) {
-                STATUS = "HTTP " + code;
-                return "Download failed (HTTP " + code + "). Check Release v" + REQUIRED_VERSION + " is public or pass direct URL.";
+            String urlStr = (customUrl != null && !customUrl.trim().isEmpty())
+                    ? customUrl.trim() : cfg.toolchainZipUrl;
+            if (in == null) {
+                if (urlStr == null || urlStr.isEmpty()) {
+                    STATUS = "Missing URL";
+                    return "Toolchain URL not set and no bundled offline toolchain is present.";
+                }
+                LogManager.log("COMPILER", "Downloading v" + REQUIRED_VERSION + " toolchain: " + urlStr);
+                conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(120000);
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    STATUS = "HTTP " + code;
+                    return "Download failed (HTTP " + code + "). Check Release v" + REQUIRED_VERSION + " is public or pass direct URL.";
+                }
+                in = conn.getInputStream();
             }
 
-            InputStream in = conn.getInputStream();
+            // Preserve a working installation until the new archive is fully received.
+            zipFile = new File(tcDir, "raaz-toolchain.zip");
             FileOutputStream fos = new FileOutputStream(zipFile);
             byte[] buf = new byte[32768];
             int len;
@@ -133,7 +141,7 @@ public class ToolchainManager {
             fos.flush();
             fos.close();
             in.close();
-            LogManager.log("COMPILER", "Downloaded toolchain (" + StorageManager.formatSize(total) + "), extracting...");
+            LogManager.log("COMPILER", (bundled ? "Bundled toolchain" : "Downloaded toolchain") + " (" + StorageManager.formatSize(total) + "), extracting...");
             STATUS = "Extracting...";
 
             ZipInputStream zis = new ZipInputStream(new FileInputStream(zipFile));

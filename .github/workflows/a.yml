@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       sdk_aar_url:
-        description: 'Optional: Direct raaz-sdk.aar URL (blank = auto use repo/release v3.0.0 AAR)'
+        description: 'Optional: Direct raaz-sdk.aar URL (blank = auto use repo/release v3.1.0 AAR)'
         required: false
         default: ''
   push:
@@ -39,7 +39,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p app/libs releases
+          mkdir -p app/libs app/src/main/assets releases
 
           if [ -n "${{ inputs.sdk_aar_url }}" ]; then
             echo "Downloading raaz-sdk.aar from custom URL..."
@@ -48,13 +48,24 @@ jobs:
             echo "Using raaz-sdk.aar from repo releases/ folder..."
             cp releases/raaz-sdk.aar app/libs/raaz-sdk.aar
           else
-            echo "Downloading raaz-sdk.aar from GitHub Release v3.0.0..."
-            gh release download v3.0.0 --pattern "raaz-sdk.aar" --dir app/libs --clobber || \
+            echo "Downloading raaz-sdk.aar from GitHub Release v3.1.0..."
+            gh release download v3.1.0 --pattern "raaz-sdk.aar" --dir app/libs --clobber || \
             gh release download --pattern "raaz-sdk.aar" --dir app/libs --clobber
           fi
 
           test -s app/libs/raaz-sdk.aar
           ls -lh app/libs/raaz-sdk.aar
+
+          # Bundle the verified compiler toolchain into Studio for true offline APK builds.
+          if [ -f "releases/raaz-toolchain.zip" ]; then
+            cp releases/raaz-toolchain.zip app/src/main/assets/raaz-toolchain.zip
+          else
+            gh release download v3.1.0 --pattern "raaz-toolchain.zip" --dir app/src/main/assets --clobber || \
+            gh release download --pattern "raaz-toolchain.zip" --dir app/src/main/assets --clobber
+          fi
+          test -s app/src/main/assets/raaz-toolchain.zip
+          unzip -tq app/src/main/assets/raaz-toolchain.zip
+          ls -lh app/src/main/assets/raaz-toolchain.zip
 
       - name: Generate Gradle Project & AndroidManifest (with Native aapt2 Extraction)
         run: |
