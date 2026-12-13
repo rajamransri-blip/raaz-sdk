@@ -45,6 +45,13 @@ class SdkPoller(private val appContext: Context) {
     private var pollJob: Job? = null
 
     private val _uiState = MutableStateFlow(SdkUiState())
+
+    init {
+        scope.launch {
+            ToolchainManager.ensureBundledToolchain(appContext)
+            collectSnapshot()
+        }
+    }
     val uiState: StateFlow<SdkUiState> = _uiState.asStateFlow()
 
     @Volatile private var userPausedPolling = false

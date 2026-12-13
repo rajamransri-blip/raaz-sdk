@@ -85,6 +85,12 @@ public class ToolchainManager {
                 + "State: " + (isToolchainReady(context) ? "READY TO COMPILE APKs!" : "Tap Download/Setup Toolchain");
     }
 
+    /** Installs the APK-bundled compiler without network access when available. */
+    public static String ensureBundledToolchain(Context context) {
+        if (isToolchainReady(context)) return "Offline compiler ready";
+        return downloadAndInstallToolchain(context, "");
+    }
+
     public static String downloadAndInstallToolchain(Context context, String customUrl) {
         if (IS_DOWNLOADING) return "Toolchain download already in progress...";
         IS_DOWNLOADING = true;

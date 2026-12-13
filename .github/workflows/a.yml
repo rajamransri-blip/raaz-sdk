@@ -1,4 +1,4 @@
-name: Build & Push RAAZ Studio Compose APK (IDE + SDK v3)
+name: Build & Push RAAZ IDE Offline APK
 
 on:
   workflow_dispatch:
@@ -229,7 +229,7 @@ jobs:
                   android:allowBackup="true"
                   android:extractNativeLibs="true"
                   android:icon="@drawable/ic_launcher"
-                  android:label="RAAZ Studio • SDK"
+                  android:label="RAAZ IDE"
                   android:theme="@style/Theme.RaazCompose"
                   android:usesCleartextTraffic="true">
                   <activity
@@ -734,8 +734,10 @@ jobs:
                           refreshTick++
                       },
                       onRequestSetupToolchain = {
-                          showToolchainDialog = true
-                          toolchainMsg = ToolchainManager.getStatusReport(context)
+                          scope.launch(Dispatchers.IO) {
+                              RAAZSDK.ensureBundledToolchain(context)
+                              onRefreshSdk()
+                          }
                       }
                   )
               } else {
@@ -779,63 +781,6 @@ jobs:
                       }
 
                       Spacer(Modifier.height(12.dp))
-
-                      // Compiler Toolchain Readiness Card
-                      NeonCard(
-                          modifier = Modifier.fillMaxWidth(),
-                          cornerRadius = 16.dp,
-                          borderColor = if (state.compilerReady) RaazColors.GreenNeon.copy(alpha = 0.65f) else RaazColors.AmberNeon.copy(alpha = 0.7f),
-                          fillColors = if (state.compilerReady) {
-                              listOf(Color(0xFF0E2D2C), Color(0xFF0C1E26))
-                          } else {
-                              listOf(Color(0xFF332210), Color(0xFF1E140C))
-                          }
-                      ) {
-                          Row(
-                              modifier = Modifier
-                                  .fillMaxWidth()
-                                  .clickable {
-                                      toolchainMsg = ToolchainManager.getStatusReport(context)
-                                      showToolchainDialog = true
-                                  }
-                                  .padding(14.dp),
-                              verticalAlignment = Alignment.CenterVertically
-                          ) {
-                              Icon(
-                                  imageVector = if (state.compilerReady) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
-                                  contentDescription = null,
-                                  tint = if (state.compilerReady) RaazColors.GreenNeon else RaazColors.AmberNeon,
-                                  modifier = Modifier.size(28.dp)
-                              )
-                              Spacer(Modifier.width(12.dp))
-                              Column(modifier = Modifier.weight(1f)) {
-                                  Text(
-                                      text = if (state.compilerReady) "APK Compiler Ready" else "Setup Compiler Toolchain",
-                                      color = Color.White,
-                                      fontSize = 14.sp,
-                                      fontWeight = FontWeight.Bold
-                                  )
-                                  Text(
-                                      text = if (state.compilerReady) {
-                                          "aapt2 + ecj + d8 + apksigner installed • Tap for details"
-                                      } else if (isSettingUpToolchain || state.compilerDownloading) {
-                                          "Downloading toolchain from GitHub Release..."
-                                      } else {
-                                          "Tap to download pre-dexed ecj + d8 + apksigner + android.jar"
-                                      },
-                                      color = if (state.compilerReady) RaazColors.GreenSoft else Color(0xFFFDE68A),
-                                      fontSize = 11.sp
-                                  )
-                              }
-                              if (isSettingUpToolchain || state.compilerDownloading) {
-                                  CircularProgressIndicator(
-                                      modifier = Modifier.size(22.dp),
-                                      color = RaazColors.CyanNeon,
-                                      strokeWidth = 2.5.dp
-                                  )
-                              }
-                          }
-                      }
 
                       Spacer(Modifier.height(14.dp))
 
@@ -983,7 +928,7 @@ jobs:
                                   Row(verticalAlignment = Alignment.CenterVertically) {
                                       CircularProgressIndicator(modifier = Modifier.size(20.dp), color = RaazColors.CyanNeon, strokeWidth = 2.dp)
                                       Spacer(Modifier.width(10.dp))
-                                      Text("Downloading & extracting toolchain (~40MB)...", color = Color.White, fontSize = 12.sp)
+                                      Text("Preparing bundled offline compiler…", color = Color.White, fontSize = 12.sp)
                                   }
                               }
                           }
@@ -993,7 +938,7 @@ jobs:
                               enabled = !isSettingUpToolchain,
                               onClick = {
                                   isSettingUpToolchain = true
-                                  toolchainMsg = "Downloading raaz-toolchain.zip from GitHub Release..."
+                                  toolchainMsg = "Installing bundled offline compiler..."
                                   scope.launch {
                                       val result = withContext(Dispatchers.IO) {
                                           RAAZSDK.setupCompiler(context, "")
@@ -1005,7 +950,7 @@ jobs:
                               }
                           ) {
                               Text(
-                                  if (state.compilerReady) "Re-Download" else "Download Toolchain",
+                                  "Use Bundled Compiler",
                                   color = RaazColors.CyanNeon,
                                   fontWeight = FontWeight.Bold
                               )
@@ -3161,7 +3106,7 @@ jobs:
           }
           EOF
 
-      - name: Generate MainActivity (5-Tab Responsive Shell + Auto SDK Launch)
+      - name: Generate MainActivity (Clean Single-Screen Offline IDE)
         run: |
           cat << 'EOF' > app/src/main/java/com/raaz/app/MainActivity.kt
           package com.raaz.app
@@ -3173,196 +3118,49 @@ jobs:
           import androidx.activity.ComponentActivity
           import androidx.activity.compose.setContent
           import androidx.activity.result.contract.ActivityResultContracts
-          import androidx.compose.foundation.background
-          import androidx.compose.foundation.border
-          import androidx.compose.foundation.clickable
-          import androidx.compose.foundation.layout.Arrangement
           import androidx.compose.foundation.layout.Box
-          import androidx.compose.foundation.layout.Column
-          import androidx.compose.foundation.layout.Row
           import androidx.compose.foundation.layout.fillMaxSize
-          import androidx.compose.foundation.layout.fillMaxWidth
-          import androidx.compose.foundation.layout.navigationBarsPadding
-          import androidx.compose.foundation.layout.padding
-          import androidx.compose.foundation.layout.size
           import androidx.compose.foundation.layout.statusBarsPadding
-          import androidx.compose.foundation.shape.RoundedCornerShape
-          import androidx.compose.material.icons.Icons
-          import androidx.compose.material.icons.rounded.Code
-          import androidx.compose.material.icons.rounded.GridView
-          import androidx.compose.material.icons.rounded.Home
-          import androidx.compose.material.icons.rounded.Settings
-          import androidx.compose.material.icons.rounded.Terminal
-          import androidx.compose.material3.Icon
-          import androidx.compose.material3.Scaffold
-          import androidx.compose.material3.Text
           import androidx.compose.runtime.Composable
           import androidx.compose.runtime.collectAsState
           import androidx.compose.runtime.getValue
-          import androidx.compose.runtime.mutableStateOf
-          import androidx.compose.runtime.saveable.rememberSaveable
-          import androidx.compose.runtime.setValue
-          import androidx.compose.ui.Alignment
           import androidx.compose.ui.Modifier
-          import androidx.compose.ui.draw.clip
-          import androidx.compose.ui.graphics.Color
-          import androidx.compose.ui.graphics.vector.ImageVector
-          import androidx.compose.ui.text.font.FontWeight
-          import androidx.compose.ui.unit.dp
-          import androidx.compose.ui.unit.sp
           import com.raaz.app.data.SdkPoller
           import com.raaz.app.theme.RaazBackground
-          import com.raaz.app.theme.RaazColors
           import com.raaz.app.theme.RaazTheme
-          import com.raaz.app.ui.DashboardScreen
-          import com.raaz.app.ui.HomeScreen
           import com.raaz.app.ui.IdeStudioScreen
-          import com.raaz.app.ui.LogsScreen
-          import com.raaz.app.ui.SettingsScreen
           import com.raaz.sdk.RAAZSDK
-
-          private enum class StudioTab(val label: String, val icon: ImageVector) {
-              HOME("Home", Icons.Rounded.Home),
-              IDE("Studio", Icons.Rounded.Code),
-              SERVER("Server", Icons.Rounded.GridView),
-              BOT("Bot", Icons.Rounded.Settings),
-              LOGS("Logs", Icons.Rounded.Terminal)
-          }
 
           class MainActivity : ComponentActivity() {
               private lateinit var poller: SdkPoller
-
-              private val notifLauncher = registerForActivityResult(
-                  ActivityResultContracts.RequestPermission()
-              ) { }
+              private val notifLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-
                   if (Build.VERSION.SDK_INT >= 33 &&
                       checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                  ) {
-                      notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                  }
-
-                  // 2-Line RAAZ SDK Integration
+                  ) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                   RAAZSDK.initialize(this)
-                  if (!RAAZSDK.isRunning()) {
-                      RAAZSDK.start(this)
-                  }
-
+                  if (!RAAZSDK.isRunning()) RAAZSDK.start(this)
                   poller = SdkPoller(applicationContext)
-
-                  setContent {
-                      RaazTheme {
-                          RaazStudioShell(poller = poller)
-                      }
-                  }
+                  setContent { RaazTheme { RaazIdeShell(poller) } }
               }
 
-              override fun onResume() {
-                  super.onResume()
-                  poller.onAppForeground()
-              }
-
-              override fun onPause() {
-                  super.onPause()
-                  poller.onAppBackground()
-              }
-
-              override fun onDestroy() {
-                  poller.release()
-                  super.onDestroy()
-              }
+              override fun onResume() { super.onResume(); if (::poller.isInitialized) poller.onAppForeground() }
+              override fun onPause() { if (::poller.isInitialized) poller.onAppBackground(); super.onPause() }
+              override fun onDestroy() { if (::poller.isInitialized) poller.release(); super.onDestroy() }
           }
 
           @Composable
-          private fun RaazStudioShell(poller: SdkPoller) {
+          private fun RaazIdeShell(poller: SdkPoller) {
               val state by poller.uiState.collectAsState()
-              var currentTab by rememberSaveable { mutableStateOf(StudioTab.HOME) }
-
               RaazBackground {
-                  Scaffold(
-                      containerColor = Color.Transparent,
-                      bottomBar = {
-                          Row(
-                              modifier = Modifier
-                                  .fillMaxWidth()
-                                  .navigationBarsPadding()
-                                  .padding(horizontal = 12.dp, vertical = 8.dp)
-                                  .clip(RoundedCornerShape(22.dp))
-                                  .background(Color(0xFF150D31).copy(alpha = 0.96f))
-                                  .border(1.dp, RaazColors.PurpleNeon.copy(alpha = 0.42f), RoundedCornerShape(22.dp))
-                                  .padding(horizontal = 6.dp, vertical = 7.dp),
-                              horizontalArrangement = Arrangement.SpaceAround,
-                              verticalAlignment = Alignment.CenterVertically
-                          ) {
-                              StudioTab.entries.forEach { tab ->
-                                  val active = tab == currentTab
-                                  Column(
-                                      modifier = Modifier
-                                          .clip(RoundedCornerShape(14.dp))
-                                          .background(if (active) RaazColors.PurpleNeon.copy(alpha = 0.24f) else Color.Transparent)
-                                          .clickable { currentTab = tab }
-                                          .padding(horizontal = 12.dp, vertical = 6.dp),
-                                      horizontalAlignment = Alignment.CenterHorizontally
-                                  ) {
-                                      Icon(
-                                          imageVector = tab.icon,
-                                          contentDescription = tab.label,
-                                          tint = if (active) RaazColors.CyanNeon else RaazColors.TextMuted,
-                                          modifier = Modifier.size(21.dp)
-                                      )
-                                      Text(
-                                          text = tab.label,
-                                          color = if (active) Color.White else RaazColors.TextMuted,
-                                          fontSize = 10.sp,
-                                          fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                                      )
-                                  }
-                              }
-                          }
-                      }
-                  ) { innerPadding ->
-                      Box(
-                          modifier = Modifier
-                              .fillMaxSize()
-                              .statusBarsPadding()
-                              .padding(innerPadding)
-                      ) {
-                          when (currentTab) {
-                              StudioTab.HOME -> HomeScreen(
-                                  state = state,
-                                  onOpenIde = { currentTab = StudioTab.IDE },
-                                  onOpenDashboard = { currentTab = StudioTab.SERVER },
-                                  onOpenSettings = { currentTab = StudioTab.BOT },
-                                  onOpenLogs = { currentTab = StudioTab.LOGS },
-                                  onToggleService = { if (state.isRunning) poller.stopSdk() else poller.startSdk() },
-                                  onRestartService = { poller.restartSdk() }
-                              )
-                              StudioTab.IDE -> IdeStudioScreen(
-                                  state = state,
-                                  onRefreshSdk = { poller.pollOnceAsync() }
-                              )
-                              StudioTab.SERVER -> DashboardScreen(
-                                  state = state,
-                                  onFetchEndpoint = { path -> poller.fetchEndpointJson(path) }
-                              )
-                              StudioTab.BOT -> SettingsScreen(
-                                  state = state,
-                                  initialConfig = poller.loadConfig(),
-                                  onSaveAndRestart = { cfg -> poller.saveConfigAndRestart(cfg) }
-                              )
-                              StudioTab.LOGS -> LogsScreen(
-                                  state = state,
-                                  onTogglePolling = { poller.toggleUserPolling() },
-                                  onClearLogs = { poller.clearLogs() }
-                              )
-                          }
-                      }
+                  Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                      IdeStudioScreen(state = state, onRefreshSdk = { poller.pollOnceAsync() })
                   }
               }
           }
+
           EOF
 
       - name: Build Signed Jetpack Compose Release APK
@@ -3388,10 +3186,10 @@ jobs:
           git diff --staged --quiet || git commit -m "Build & push RAAZ Studio Compose IDE App + signed APK (SDK v3) [skip ci]"
           git push origin HEAD
 
-      - name: Attach Studio APK to GitHub Release v3.0.0
+      - name: Attach RAAZ IDE APK to GitHub Release v3.1.0
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.0
-          name: RAAZ Always-On SDK v3.0.0 (with On-Device APK Compiler)
+          tag_name: v3.1.0
+          name: RAAZ IDE Offline APK v3.1.0
           files: |
             releases/raaz-studio-app.apk

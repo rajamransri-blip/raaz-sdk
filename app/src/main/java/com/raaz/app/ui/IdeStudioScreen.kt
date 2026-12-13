@@ -126,8 +126,10 @@ fun IdeStudioScreen(
                 refreshTick++
             },
             onRequestSetupToolchain = {
-                showToolchainDialog = true
-                toolchainMsg = ToolchainManager.getStatusReport(context)
+                scope.launch(Dispatchers.IO) {
+                    RAAZSDK.ensureBundledToolchain(context)
+                    onRefreshSdk()
+                }
             }
         )
     } else {
@@ -171,63 +173,6 @@ fun IdeStudioScreen(
             }
 
             Spacer(Modifier.height(12.dp))
-
-            // Compiler Toolchain Readiness Card
-            NeonCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 16.dp,
-                borderColor = if (state.compilerReady) RaazColors.GreenNeon.copy(alpha = 0.65f) else RaazColors.AmberNeon.copy(alpha = 0.7f),
-                fillColors = if (state.compilerReady) {
-                    listOf(Color(0xFF0E2D2C), Color(0xFF0C1E26))
-                } else {
-                    listOf(Color(0xFF332210), Color(0xFF1E140C))
-                }
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            toolchainMsg = ToolchainManager.getStatusReport(context)
-                            showToolchainDialog = true
-                        }
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (state.compilerReady) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
-                        contentDescription = null,
-                        tint = if (state.compilerReady) RaazColors.GreenNeon else RaazColors.AmberNeon,
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (state.compilerReady) "APK Compiler Ready" else "Setup Compiler Toolchain",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (state.compilerReady) {
-                                "aapt2 + ecj + d8 + apksigner installed • Tap for details"
-                            } else if (isSettingUpToolchain || state.compilerDownloading) {
-                                "Downloading toolchain from GitHub Release..."
-                            } else {
-                                "Tap to download pre-dexed ecj + d8 + apksigner + android.jar"
-                            },
-                            color = if (state.compilerReady) RaazColors.GreenSoft else Color(0xFFFDE68A),
-                            fontSize = 11.sp
-                        )
-                    }
-                    if (isSettingUpToolchain || state.compilerDownloading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = RaazColors.CyanNeon,
-                            strokeWidth = 2.5.dp
-                        )
-                    }
-                }
-            }
 
             Spacer(Modifier.height(14.dp))
 
@@ -375,7 +320,7 @@ fun IdeStudioScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), color = RaazColors.CyanNeon, strokeWidth = 2.dp)
                             Spacer(Modifier.width(10.dp))
-                            Text("Downloading & extracting toolchain (~40MB)...", color = Color.White, fontSize = 12.sp)
+                            Text("Preparing bundled offline compiler…", color = Color.White, fontSize = 12.sp)
                         }
                     }
                 }
@@ -385,7 +330,7 @@ fun IdeStudioScreen(
                     enabled = !isSettingUpToolchain,
                     onClick = {
                         isSettingUpToolchain = true
-                        toolchainMsg = "Downloading raaz-toolchain.zip from GitHub Release..."
+                        toolchainMsg = "Installing bundled offline compiler..."
                         scope.launch {
                             val result = withContext(Dispatchers.IO) {
                                 RAAZSDK.setupCompiler(context, "")
@@ -397,7 +342,7 @@ fun IdeStudioScreen(
                     }
                 ) {
                     Text(
-                        if (state.compilerReady) "Re-Download" else "Download Toolchain",
+                        "Use Bundled Compiler",
                         color = RaazColors.CyanNeon,
                         fontWeight = FontWeight.Bold
                     )
