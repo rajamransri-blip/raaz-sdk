@@ -771,14 +771,13 @@ jobs:
           import androidx.compose.foundation.border
           import androidx.compose.foundation.clickable
           import androidx.compose.foundation.gestures.detectDragGestures
+          import androidx.compose.foundation.layout.offset
           import androidx.compose.ui.input.pointer.pointerInput
-          import androidx.compose.ui.input.pointer.consume
+          import androidx.compose.ui.geometry.Offset
           import androidx.compose.ui.unit.IntOffset
-          import androidx.compose.ui.draw.alpha
-          import androidx.compose.ui.offset
           import kotlin.math.roundToInt
           import androidx.compose.runtime.mutableStateListOf
-          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.draw.alpha
           import androidx.compose.foundation.horizontalScroll
           import androidx.compose.foundation.layout.Arrangement
           import androidx.compose.foundation.layout.Box
@@ -845,13 +844,6 @@ jobs:
           import androidx.compose.ui.text.font.FontFamily
           import androidx.compose.ui.text.font.FontWeight
           import androidx.compose.ui.text.style.TextOverflow
-          import androidx.compose.ui.input.pointer.pointerInput
-          import androidx.compose.foundation.gestures.detectDragGestures
-          import androidx.compose.ui.input.pointer.consume
-          import androidx.compose.ui.geometry.Offset
-          import androidx.compose.ui.unit.IntOffset
-          import kotlin.math.roundToInt
-          import androidx.compose.runtime.mutableStateListOf
           import androidx.compose.ui.unit.dp
           import androidx.compose.ui.unit.sp
           import com.raaz.app.data.SdkUiState
@@ -903,7 +895,7 @@ jobs:
                           Text("Widgets", color = RaazColors.CyanNeon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                           palette.forEach { type ->
                               Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(RaazColors.CardElevated)
-                                  .pointerInput(type) { detectDragGestures(onDragStart = { dragType = type; dragOffset = Offset.Zero }, onDrag = { change, amount -> change.consume(); dragOffset += amount }, onDragEnd = { widgets.add(DesignerWidget(type, (18 + dragOffset.x).coerceIn(4f, 155f), (50 + dragOffset.y).coerceIn(25f, 500f))); dragType = null }, onDragCancel = { dragType = null }) }
+                                  .pointerInput(type) { detectDragGestures(onDragStart = { dragType = type; dragOffset = Offset.Zero }, onDrag = { change, amount -> change.consumePositionChange(); dragOffset += amount }, onDragEnd = { widgets.add(DesignerWidget(type, (18 + dragOffset.x).coerceIn(4f, 155f), (50 + dragOffset.y).coerceIn(25f, 500f))); dragType = null }, onDragCancel = { dragType = null }) }
                                   .clickable { widgets.add(DesignerWidget(type, 18f, 50f + widgets.size * 42f)) }.padding(7.dp), contentAlignment = Alignment.Center) {
                                   Text(type, color = Color.White, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                               }
