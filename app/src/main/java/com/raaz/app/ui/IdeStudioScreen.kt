@@ -4,6 +4,15 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.consume
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.offset
+import kotlin.math.roundToInt
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,6 +79,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.consume
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.raaz.app.data.SdkUiState
@@ -87,14 +103,62 @@ import java.io.File
 
 private enum class WorkspaceTab(val label: String) {
     FILES("Files"),
+    DESIGN("Design"),
     EDITOR("Editor"),
     CONSOLE("Build Log")
 }
 
 private enum class AppTemplate(val title: String, val desc: String) {
     NEON_DARK("Neon Dark App", "Dark UI + Interactive Button"),
+    MATERIAL_FORM("Material Form", "Name, email and submit form"),
+    TODO("Todo List", "Add and complete tasks"),
+    LANDING("Landing Page", "Hero card with call to action"),
     WEBVIEW("WebView App", "Load any website as APK"),
-    COUNTER("Counter App", "Click counter + reset UI")
+    COUNTER("Counter App", "Click counter + reset UI"),
+    NATIVE_BRIDGE("Native Bridge", "Java app ready for optional NDK code")
+}
+
+
+private data class DesignerWidget(val type: String, val x: Float, val y: Float)
+
+@Composable
+private fun VisualDesignerPanel(projectName: String) {
+    val widgets = remember { mutableStateListOf<DesignerWidget>() }
+    var panel by remember { mutableStateOf("View") }
+    var dragType by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    val palette = listOf("TextView", "Button", "ImageView", "EditText", "LinearLayout", "ScrollView")
+    Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
+        Text("Visual Designer", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+        Text("Tap to place or drag a widget into the preview", color = RaazColors.TextMuted, fontSize = 11.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.width(92.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("Widgets", color = RaazColors.CyanNeon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                palette.forEach { type ->
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(RaazColors.CardElevated)
+                        .pointerInput(type) { detectDragGestures(onDragStart = { dragType = type; dragOffset = Offset.Zero }, onDrag = { change, amount -> change.consume(); dragOffset += amount }, onDragEnd = { widgets.add(DesignerWidget(type, (18 + dragOffset.x).coerceIn(4f, 155f), (50 + dragOffset.y).coerceIn(25f, 500f))); dragType = null }, onDragCancel = { dragType = null }) }
+                        .clickable { widgets.add(DesignerWidget(type, 18f, 50f + widgets.size * 42f)) }.padding(7.dp), contentAlignment = Alignment.Center) {
+                        Text(type, color = Color.White, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxSize().clip(RoundedCornerShape(14.dp)).background(Color(0xFF090B12)).border(1.dp, RaazColors.CyanNeon.copy(alpha = .55f), RoundedCornerShape(14.dp)), contentAlignment = Alignment.TopCenter) {
+                Column(Modifier.padding(7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(projectName, color = RaazColors.TextMuted, fontSize = 10.sp)
+                    Box(Modifier.padding(top = 7.dp).widthIn(min = 150.dp, max = 205.dp).height(520.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFFF8FAFC)).border(3.dp, Color(0xFF475569), RoundedCornerShape(18.dp))) {
+                        Text("Preview", color = Color(0xFF64748B), modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp), fontSize = 11.sp)
+                        widgets.forEach { item -> Box(Modifier.offset { IntOffset(item.x.roundToInt(), item.y.roundToInt()) }.clip(RoundedCornerShape(5.dp)).background(Color(0xFFE0E7FF)).padding(horizontal = 7.dp, vertical = 5.dp)) { Text(item.type, color = Color(0xFF1E1B4B), fontSize = 10.sp) } }
+                        if (widgets.isEmpty()) Text("Drop widgets here", color = Color(0xFF94A3B8), modifier = Modifier.align(Alignment.Center), fontSize = 12.sp)
+                    }
+                }
+            }
+            Column(Modifier.width(105.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                listOf("Events", "View", "Logic", "Drawables", "NDK").forEach { name -> Text(name, color = if (panel == name) RaazColors.CyanNeon else RaazColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { panel = name }.padding(vertical = 4.dp)) }
+                if (panel == "NDK") NdkPanel() else NeonCard(Modifier.fillMaxWidth(), cornerRadius = 9.dp, borderColor = RaazColors.IndigoBorder.copy(alpha = .5f), fillColors = listOf(RaazColors.CardDark, RaazColors.CardElevated)) { Text(when (panel) { "Events" -> "onClick\nonCreate\nonResume"; "Logic" -> "When clicked\nshow message\nset text"; "Drawables" -> "Colors\nShapes\nIcons"; else -> "width\nheight\npadding\ntext" }, color = Color.White, fontSize = 10.sp, lineHeight = 15.sp) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -642,6 +706,10 @@ private fun ProjectWorkspaceView(
                 }
             }
 
+            WorkspaceTab.DESIGN -> {
+                VisualDesignerPanel(projectDir.name)
+            }
+
             WorkspaceTab.EDITOR -> {
                 Column(
                     modifier = Modifier
@@ -1080,6 +1148,70 @@ private fun createProjectWithTemplate(
                     if (webView != null && webView.canGoBack()) webView.goBack();
                     else super.onBackPressed();
                 }
+            }
+        """.trimIndent()
+
+        AppTemplate.MATERIAL_FORM -> """
+            package $cleanPkg;
+            import android.app.Activity;
+            import android.os.Bundle;
+            import android.graphics.Color;
+            import android.view.Gravity;
+            import android.widget.*;
+            public class MainActivity extends Activity {
+                public void onCreate(Bundle b) { super.onCreate(b);
+                    LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(32,48,32,32);
+                    TextView title = new TextView(this); title.setText("$appName"); title.setTextSize(26); title.setTextColor(Color.WHITE); root.addView(title);
+                    EditText name = new EditText(this); name.setHint("Your name"); root.addView(name);
+                    EditText email = new EditText(this); email.setHint("Email address"); root.addView(email);
+                    Button submit = new Button(this); submit.setText("Submit"); root.addView(submit);
+                    submit.setOnClickListener(v -> Toast.makeText(this, "Thanks " + name.getText(), Toast.LENGTH_SHORT).show());
+                    root.setBackgroundColor(Color.rgb(18,12,42)); setContentView(root);
+                }
+            }
+        """.trimIndent()
+        AppTemplate.TODO -> """
+            package $cleanPkg;
+            import android.app.Activity;
+            import android.os.Bundle;
+            import android.graphics.Color;
+            import android.widget.*;
+            public class MainActivity extends Activity {
+                public void onCreate(Bundle b) { super.onCreate(b);
+                    LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(24,40,24,24);
+                    TextView title = new TextView(this); title.setText("$appName"); title.setTextSize(25); root.addView(title);
+                    EditText input = new EditText(this); input.setHint("New task"); root.addView(input);
+                    Button add = new Button(this); add.setText("Add task"); root.addView(add);
+                    LinearLayout list = new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL); root.addView(list);
+                    add.setOnClickListener(v -> { CheckBox task = new CheckBox(this); task.setText(input.getText().toString()); list.addView(task); input.setText(""); });
+                    root.setBackgroundColor(Color.WHITE); setContentView(root);
+                }
+            }
+        """.trimIndent()
+        AppTemplate.LANDING -> """
+            package $cleanPkg;
+            import android.app.Activity;
+            import android.os.Bundle;
+            import android.graphics.Color;
+            import android.view.Gravity;
+            import android.widget.*;
+            public class MainActivity extends Activity {
+                public void onCreate(Bundle b) { super.onCreate(b);
+                    LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setGravity(Gravity.CENTER); root.setPadding(32,32,32,32);
+                    TextView hero = new TextView(this); hero.setText("$appName\nBuild something people love."); hero.setTextSize(27); hero.setTextColor(Color.WHITE); hero.setGravity(Gravity.CENTER); root.addView(hero);
+                    Button start = new Button(this); start.setText("Get started"); root.addView(start);
+                    start.setOnClickListener(v -> Toast.makeText(this, "Welcome!", Toast.LENGTH_SHORT).show());
+                    root.setBackgroundColor(Color.rgb(20,10,54)); setContentView(root);
+                }
+            }
+        """.trimIndent()
+        AppTemplate.NATIVE_BRIDGE -> """
+            package $cleanPkg;
+            import android.app.Activity;
+            import android.os.Bundle;
+            import android.widget.*;
+            public class MainActivity extends Activity {
+                public void onCreate(Bundle b) { super.onCreate(b); TextView t = new TextView(this); t.setText("$appName\nNative bridge ready\nAdd C/C++ code with the optional NDK package."); t.setTextSize(20); t.setPadding(28,60,28,28); setContentView(t); }
             }
         """.trimIndent()
 

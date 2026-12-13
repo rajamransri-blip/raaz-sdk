@@ -395,6 +395,93 @@ jobs:
           }
           EOF
 
+      - name: Generate Mobile Onboarding Screen
+        run: |
+          cat << 'EOF' > app/src/main/java/com/raaz/app/ui/OnboardingScreen.kt
+          package com.raaz.app.ui
+
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.Spacer
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.rounded.Android
+          import androidx.compose.material.icons.rounded.Build
+          import androidx.compose.material.icons.rounded.Code
+          import androidx.compose.material.icons.rounded.Extension
+          import androidx.compose.material3.Icon
+          import androidx.compose.material3.Text
+          import androidx.compose.material3.TextButton
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import com.raaz.app.theme.RaazBackground
+          import com.raaz.app.theme.RaazColors
+
+          @Composable
+          fun OnboardingScreen(onFinished: () -> Unit) {
+              RaazBackground {
+                  Column(
+                      modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 34.dp),
+                      horizontalAlignment = Alignment.CenterHorizontally
+                  ) {
+                      Spacer(Modifier.height(18.dp))
+                      Icon(Icons.Rounded.Code, null, tint = RaazColors.CyanNeon, modifier = Modifier.size(72.dp))
+                      Spacer(Modifier.height(18.dp))
+                      Text("RAAZ IDE", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
+                      Text("Build Android apps on your phone", color = RaazColors.CyanNeon, fontSize = 15.sp)
+                      Spacer(Modifier.height(30.dp))
+                      OnboardingFeature(Icons.Rounded.Build, "Offline APK builds", "Compiler binaries are bundled inside the app.")
+                      OnboardingFeature(Icons.Rounded.Android, "Mobile-first workspace", "Files, editor, visual designer and build log in one flow.")
+                      OnboardingFeature(Icons.Rounded.Extension, "Templates and blocks", "Start from ready project templates and compose UI visually.")
+                      Spacer(Modifier.weight(1f))
+                      Text(
+                          "The optional NDK can be installed later when an internet connection is available.",
+                          color = RaazColors.TextMuted, fontSize = 12.sp, lineHeight = 17.sp
+                      )
+                      Spacer(Modifier.height(14.dp))
+                      TextButton(
+                          onClick = onFinished,
+                          modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(
+                              Brush.horizontalGradient(listOf(RaazColors.VioletGlow, RaazColors.PurpleNeon))
+                          ).padding(vertical = 5.dp)
+                      ) {
+                          Text("Start building", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun OnboardingFeature(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, body: String) {
+              Row(
+                  modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(14.dp)
+              ) {
+                  Icon(icon, null, tint = RaazColors.GreenNeon, modifier = Modifier.size(28.dp))
+                  Column {
+                      Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                      Text(body, color = RaazColors.TextMuted, fontSize = 12.sp, lineHeight = 17.sp)
+                  }
+              }
+          }
+
+          EOF
+
       - name: Generate Live Coroutine SDK Poller
         run: |
           cat << 'EOF' > app/src/main/java/com/raaz/app/data/SdkPoller.kt
@@ -440,7 +527,7 @@ jobs:
               val isPollingActive: Boolean = true
           )
 
-          class SdkPoller(private val appContext: Context) {
+          class SdkPoller(val appContext: Context) {
               private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
               private var pollJob: Job? = null
 
@@ -599,6 +686,81 @@ jobs:
           }
           EOF
 
+      - name: Generate optional online NDK manager
+        run: |
+          cat << 'EOF' > app/src/main/java/com/raaz/app/ui/NdkManager.kt
+          package com.raaz.app.ui
+
+          import android.content.Context
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.material3.Button
+          import androidx.compose.material3.CircularProgressIndicator
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.rememberCoroutineScope
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import com.raaz.app.theme.NeonCard
+          import com.raaz.app.theme.RaazColors
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+          import java.io.File
+          import java.net.URL
+
+          /** Optional package manager. Native compilation remains disabled until a project enables a CMake/NDK build. */
+          object NdkManager {
+              const val PACKAGE_URL = "https://dl.google.com/android/repository/android-ndk-r26d-linux.zip"
+              fun packageFile(context: Context) = File(context.filesDir, "ndk/ndk-package.zip")
+              fun isInstalled(context: Context) = packageFile(context).exists() && packageFile(context).length() > 1024
+              suspend fun download(context: Context): Result<File> = withContext(Dispatchers.IO) {
+                  runCatching {
+                      val file = packageFile(context)
+                      file.parentFile?.mkdirs()
+                      URL(PACKAGE_URL).openStream().use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+                      file
+                  }
+              }
+          }
+
+          @Composable
+          fun NdkPanel() {
+              val context = LocalContext.current
+              val scope = rememberCoroutineScope()
+              var installed by remember { mutableStateOf(NdkManager.isInstalled(context)) }
+              var downloading by remember { mutableStateOf(false) }
+              var message by remember { mutableStateOf("Optional online package") }
+              NeonCard(Modifier.fillMaxWidth(), cornerRadius = 10.dp, borderColor = RaazColors.IndigoBorder.copy(alpha = .5f), fillColors = listOf(RaazColors.CardDark, RaazColors.CardElevated)) {
+                  Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(10.dp)) {
+                      Text("NDK support", color = RaazColors.CyanNeon, fontSize = 12.sp)
+                      Text(if (installed) "Package cached" else message, color = Color.White, fontSize = 10.sp)
+                      Text("Native compilation is optional and not enabled for normal Java builds.", color = RaazColors.TextMuted, fontSize = 9.sp)
+                      if (downloading) CircularProgressIndicator(color = RaazColors.CyanNeon)
+                      else Button(onClick = {
+                          downloading = true; message = "Downloading..."
+                          scope.launch {
+                              val result = NdkManager.download(context)
+                              installed = result.isSuccess
+                              message = if (result.isSuccess) "Downloaded to app storage" else "Download failed; check network"
+                              downloading = false
+                          }
+                      }, enabled = !installed) { Text(if (installed) "Installed" else "Install online", fontSize = 10.sp) }
+                  }
+              }
+          }
+
+          EOF
+
       - name: Generate AIDE/Sketchware-Style IDE Studio Screen (Create App + File Explorer + Code Editor + APK Build)
         run: |
           cat << 'EOF' > app/src/main/java/com/raaz/app/ui/IdeStudioScreen.kt
@@ -608,6 +770,15 @@ jobs:
           import androidx.compose.foundation.background
           import androidx.compose.foundation.border
           import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.gestures.detectDragGestures
+          import androidx.compose.ui.input.pointer.pointerInput
+          import androidx.compose.ui.input.pointer.consume
+          import androidx.compose.ui.unit.IntOffset
+          import androidx.compose.ui.draw.alpha
+          import androidx.compose.ui.offset
+          import kotlin.math.roundToInt
+          import androidx.compose.runtime.mutableStateListOf
+          import androidx.compose.ui.geometry.Offset
           import androidx.compose.foundation.horizontalScroll
           import androidx.compose.foundation.layout.Arrangement
           import androidx.compose.foundation.layout.Box
@@ -674,6 +845,13 @@ jobs:
           import androidx.compose.ui.text.font.FontFamily
           import androidx.compose.ui.text.font.FontWeight
           import androidx.compose.ui.text.style.TextOverflow
+          import androidx.compose.ui.input.pointer.pointerInput
+          import androidx.compose.foundation.gestures.detectDragGestures
+          import androidx.compose.ui.input.pointer.consume
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.unit.IntOffset
+          import kotlin.math.roundToInt
+          import androidx.compose.runtime.mutableStateListOf
           import androidx.compose.ui.unit.dp
           import androidx.compose.ui.unit.sp
           import com.raaz.app.data.SdkUiState
@@ -691,14 +869,62 @@ jobs:
 
           private enum class WorkspaceTab(val label: String) {
               FILES("Files"),
+              DESIGN("Design"),
               EDITOR("Editor"),
               CONSOLE("Build Log")
           }
 
           private enum class AppTemplate(val title: String, val desc: String) {
               NEON_DARK("Neon Dark App", "Dark UI + Interactive Button"),
+              MATERIAL_FORM("Material Form", "Name, email and submit form"),
+              TODO("Todo List", "Add and complete tasks"),
+              LANDING("Landing Page", "Hero card with call to action"),
               WEBVIEW("WebView App", "Load any website as APK"),
-              COUNTER("Counter App", "Click counter + reset UI")
+              COUNTER("Counter App", "Click counter + reset UI"),
+              NATIVE_BRIDGE("Native Bridge", "Java app ready for optional NDK code")
+          }
+
+
+          private data class DesignerWidget(val type: String, val x: Float, val y: Float)
+
+          @Composable
+          private fun VisualDesignerPanel(projectName: String) {
+              val widgets = remember { mutableStateListOf<DesignerWidget>() }
+              var panel by remember { mutableStateOf("View") }
+              var dragType by remember { mutableStateOf<String?>(null) }
+              var dragOffset by remember { mutableStateOf(Offset.Zero) }
+              val palette = listOf("TextView", "Button", "ImageView", "EditText", "LinearLayout", "ScrollView")
+              Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
+                  Text("Visual Designer", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                  Text("Tap to place or drag a widget into the preview", color = RaazColors.TextMuted, fontSize = 11.sp)
+                  Spacer(Modifier.height(8.dp))
+                  Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                      Column(Modifier.width(92.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                          Text("Widgets", color = RaazColors.CyanNeon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                          palette.forEach { type ->
+                              Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(RaazColors.CardElevated)
+                                  .pointerInput(type) { detectDragGestures(onDragStart = { dragType = type; dragOffset = Offset.Zero }, onDrag = { change, amount -> change.consume(); dragOffset += amount }, onDragEnd = { widgets.add(DesignerWidget(type, (18 + dragOffset.x).coerceIn(4f, 155f), (50 + dragOffset.y).coerceIn(25f, 500f))); dragType = null }, onDragCancel = { dragType = null }) }
+                                  .clickable { widgets.add(DesignerWidget(type, 18f, 50f + widgets.size * 42f)) }.padding(7.dp), contentAlignment = Alignment.Center) {
+                                  Text(type, color = Color.White, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                              }
+                          }
+                      }
+                      Box(Modifier.weight(1f).fillMaxSize().clip(RoundedCornerShape(14.dp)).background(Color(0xFF090B12)).border(1.dp, RaazColors.CyanNeon.copy(alpha = .55f), RoundedCornerShape(14.dp)), contentAlignment = Alignment.TopCenter) {
+                          Column(Modifier.padding(7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                              Text(projectName, color = RaazColors.TextMuted, fontSize = 10.sp)
+                              Box(Modifier.padding(top = 7.dp).widthIn(min = 150.dp, max = 205.dp).height(520.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFFF8FAFC)).border(3.dp, Color(0xFF475569), RoundedCornerShape(18.dp))) {
+                                  Text("Preview", color = Color(0xFF64748B), modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp), fontSize = 11.sp)
+                                  widgets.forEach { item -> Box(Modifier.offset { IntOffset(item.x.roundToInt(), item.y.roundToInt()) }.clip(RoundedCornerShape(5.dp)).background(Color(0xFFE0E7FF)).padding(horizontal = 7.dp, vertical = 5.dp)) { Text(item.type, color = Color(0xFF1E1B4B), fontSize = 10.sp) } }
+                                  if (widgets.isEmpty()) Text("Drop widgets here", color = Color(0xFF94A3B8), modifier = Modifier.align(Alignment.Center), fontSize = 12.sp)
+                              }
+                          }
+                      }
+                      Column(Modifier.width(105.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                          listOf("Events", "View", "Logic", "Drawables", "NDK").forEach { name -> Text(name, color = if (panel == name) RaazColors.CyanNeon else RaazColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { panel = name }.padding(vertical = 4.dp)) }
+                          if (panel == "NDK") NdkPanel() else NeonCard(Modifier.fillMaxWidth(), cornerRadius = 9.dp, borderColor = RaazColors.IndigoBorder.copy(alpha = .5f), fillColors = listOf(RaazColors.CardDark, RaazColors.CardElevated)) { Text(when (panel) { "Events" -> "onClick\nonCreate\nonResume"; "Logic" -> "When clicked\nshow message\nset text"; "Drawables" -> "Colors\nShapes\nIcons"; else -> "width\nheight\npadding\ntext" }, color = Color.White, fontSize = 10.sp, lineHeight = 15.sp) }
+                      }
+                  }
+              }
           }
 
           @Composable
@@ -1246,6 +1472,10 @@ jobs:
                           }
                       }
 
+                      WorkspaceTab.DESIGN -> {
+                          VisualDesignerPanel(projectDir.name)
+                      }
+
                       WorkspaceTab.EDITOR -> {
                           Column(
                               modifier = Modifier
@@ -1687,6 +1917,70 @@ jobs:
                       }
                   """.trimIndent()
 
+                  AppTemplate.MATERIAL_FORM -> """
+                      package $cleanPkg;
+                      import android.app.Activity;
+                      import android.os.Bundle;
+                      import android.graphics.Color;
+                      import android.view.Gravity;
+                      import android.widget.*;
+                      public class MainActivity extends Activity {
+                          public void onCreate(Bundle b) { super.onCreate(b);
+                              LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(32,48,32,32);
+                              TextView title = new TextView(this); title.setText("$appName"); title.setTextSize(26); title.setTextColor(Color.WHITE); root.addView(title);
+                              EditText name = new EditText(this); name.setHint("Your name"); root.addView(name);
+                              EditText email = new EditText(this); email.setHint("Email address"); root.addView(email);
+                              Button submit = new Button(this); submit.setText("Submit"); root.addView(submit);
+                              submit.setOnClickListener(v -> Toast.makeText(this, "Thanks " + name.getText(), Toast.LENGTH_SHORT).show());
+                              root.setBackgroundColor(Color.rgb(18,12,42)); setContentView(root);
+                          }
+                      }
+                  """.trimIndent()
+                  AppTemplate.TODO -> """
+                      package $cleanPkg;
+                      import android.app.Activity;
+                      import android.os.Bundle;
+                      import android.graphics.Color;
+                      import android.widget.*;
+                      public class MainActivity extends Activity {
+                          public void onCreate(Bundle b) { super.onCreate(b);
+                              LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(24,40,24,24);
+                              TextView title = new TextView(this); title.setText("$appName"); title.setTextSize(25); root.addView(title);
+                              EditText input = new EditText(this); input.setHint("New task"); root.addView(input);
+                              Button add = new Button(this); add.setText("Add task"); root.addView(add);
+                              LinearLayout list = new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL); root.addView(list);
+                              add.setOnClickListener(v -> { CheckBox task = new CheckBox(this); task.setText(input.getText().toString()); list.addView(task); input.setText(""); });
+                              root.setBackgroundColor(Color.WHITE); setContentView(root);
+                          }
+                      }
+                  """.trimIndent()
+                  AppTemplate.LANDING -> """
+                      package $cleanPkg;
+                      import android.app.Activity;
+                      import android.os.Bundle;
+                      import android.graphics.Color;
+                      import android.view.Gravity;
+                      import android.widget.*;
+                      public class MainActivity extends Activity {
+                          public void onCreate(Bundle b) { super.onCreate(b);
+                              LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setGravity(Gravity.CENTER); root.setPadding(32,32,32,32);
+                              TextView hero = new TextView(this); hero.setText("$appName\nBuild something people love."); hero.setTextSize(27); hero.setTextColor(Color.WHITE); hero.setGravity(Gravity.CENTER); root.addView(hero);
+                              Button start = new Button(this); start.setText("Get started"); root.addView(start);
+                              start.setOnClickListener(v -> Toast.makeText(this, "Welcome!", Toast.LENGTH_SHORT).show());
+                              root.setBackgroundColor(Color.rgb(20,10,54)); setContentView(root);
+                          }
+                      }
+                  """.trimIndent()
+                  AppTemplate.NATIVE_BRIDGE -> """
+                      package $cleanPkg;
+                      import android.app.Activity;
+                      import android.os.Bundle;
+                      import android.widget.*;
+                      public class MainActivity extends Activity {
+                          public void onCreate(Bundle b) { super.onCreate(b); TextView t = new TextView(this); t.setText("$appName\nNative bridge ready\nAdd C/C++ code with the optional NDK package."); t.setTextSize(20); t.setPadding(28,60,28,28); setContentView(t); }
+                      }
+                  """.trimIndent()
+
                   AppTemplate.COUNTER -> """
                       package $cleanPkg;
 
@@ -1768,6 +2062,7 @@ jobs:
               }
               return null
           }
+
           EOF
 
       - name: Generate Home, Server Dashboard, Bot Settings & Logs Compose Screens
@@ -3120,11 +3415,15 @@ jobs:
           import androidx.compose.runtime.Composable
           import androidx.compose.runtime.collectAsState
           import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.setValue
           import androidx.compose.ui.Modifier
           import com.raaz.app.data.SdkPoller
           import com.raaz.app.theme.RaazBackground
           import com.raaz.app.theme.RaazTheme
           import com.raaz.app.ui.IdeStudioScreen
+          import com.raaz.app.ui.OnboardingScreen
           import com.raaz.sdk.RAAZSDK
 
           class MainActivity : ComponentActivity() {
@@ -3150,9 +3449,19 @@ jobs:
           @Composable
           private fun RaazIdeShell(poller: SdkPoller) {
               val state by poller.uiState.collectAsState()
+              var onboarding by remember {
+                  mutableStateOf(!poller.appContext.getSharedPreferences("raaz_ide", 0).getBoolean("onboarding_done", false))
+              }
               RaazBackground {
                   Box(Modifier.fillMaxSize().statusBarsPadding()) {
-                      IdeStudioScreen(state = state, onRefreshSdk = { poller.pollOnceAsync() })
+                      if (onboarding) {
+                          OnboardingScreen {
+                              poller.appContext.getSharedPreferences("raaz_ide", 0).edit().putBoolean("onboarding_done", true).apply()
+                              onboarding = false
+                          }
+                      } else {
+                          IdeStudioScreen(state = state, onRefreshSdk = { poller.pollOnceAsync() })
+                      }
                   }
               }
           }

@@ -40,7 +40,7 @@ data class SdkUiState(
     val isPollingActive: Boolean = true
 )
 
-class SdkPoller(private val appContext: Context) {
+class SdkPoller(val appContext: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
 
