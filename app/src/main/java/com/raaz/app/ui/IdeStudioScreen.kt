@@ -127,7 +127,7 @@ fun IdeStudioScreen(
             },
             onRequestSetupToolchain = {
                 scope.launch(Dispatchers.IO) {
-                    RAAZSDK.ensureBundledToolchain(context)
+                    RAAZSDK.setupCompiler(context, "")
                     onRefreshSdk()
                 }
             }

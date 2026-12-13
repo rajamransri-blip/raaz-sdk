@@ -44,13 +44,9 @@ jobs:
           if [ -n "${{ inputs.sdk_aar_url }}" ]; then
             echo "Downloading raaz-sdk.aar from custom URL..."
             curl -fL "${{ inputs.sdk_aar_url }}" -o app/libs/raaz-sdk.aar
-          elif [ -f "releases/raaz-sdk.aar" ]; then
-            echo "Using raaz-sdk.aar from repo releases/ folder..."
-            cp releases/raaz-sdk.aar app/libs/raaz-sdk.aar
           else
-            echo "Downloading raaz-sdk.aar from GitHub Release v3.1.0..."
-            gh release download v3.1.0 --pattern "raaz-sdk.aar" --dir app/libs --clobber || \
-            gh release download --pattern "raaz-sdk.aar" --dir app/libs --clobber
+            echo "Downloading pinned raaz-sdk.aar v3.1.0 from GitHub Release..."
+            gh release download v3.1.0 --pattern "raaz-sdk.aar" --dir app/libs --clobber
           fi
 
           test -s app/libs/raaz-sdk.aar
@@ -735,7 +731,7 @@ jobs:
                       },
                       onRequestSetupToolchain = {
                           scope.launch(Dispatchers.IO) {
-                              RAAZSDK.ensureBundledToolchain(context)
+                              RAAZSDK.setupCompiler(context, "")
                               onRefreshSdk()
                           }
                       }

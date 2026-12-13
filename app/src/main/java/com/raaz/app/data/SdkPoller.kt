@@ -48,7 +48,7 @@ class SdkPoller(private val appContext: Context) {
 
     init {
         scope.launch {
-            ToolchainManager.ensureBundledToolchain(appContext)
+            RAAZSDK.setupCompiler(appContext, "")
             collectSnapshot()
         }
     }
