@@ -1,4 +1,4 @@
-name: Build RAAZ SDK v3 (AAR + JAR + On-Device APK Compiler Toolchain)
+name: Build RAAZ SDK v3.1.0 (Fixed API-34 Toolchain + In-Process Compiler)
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  build-raaz-sdk-v3:
+  build-raaz-sdk-v31:
     runs-on: ubuntu-latest
 
     steps:
@@ -30,59 +30,99 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Download & Prepare On-Device Toolchain (aapt2 + ecj/javac + d8 + apksigner + android.jar)
+      - name: Ensure API 34 Platform & Build-Tools 34.0.0 Installed
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name "sdkmanager" 2>/dev/null | head -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER=$(which sdkmanager || true)
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
+
+          test -s "$ANDROID_HOME/platforms/android-34/android.jar"
+          test -s "$ANDROID_HOME/build-tools/34.0.0/lib/d8.jar"
+          test -s "$ANDROID_HOME/build-tools/34.0.0/lib/apksigner.jar"
+
+      - name: Prepare & Smoke-Test On-Device Toolchain (aapt2 + android-34 + ecj + d8 + apksigner)
         run: |
           mkdir -p toolchain_work toolchain_stage releases
           mkdir -p raaz-sdk/src/main/jniLibs/arm64-v8a
           mkdir -p raaz-sdk/src/main/jniLibs/armeabi-v7a
 
-          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          AAPT2_HOST="$BUILD_TOOLS/aapt2"
           D8_BIN="$BUILD_TOOLS/d8"
           D8_JAR="$BUILD_TOOLS/lib/d8.jar"
           APKSIGNER_JAR="$BUILD_TOOLS/lib/apksigner.jar"
-          ANDROID_JAR=$(find "$ANDROID_HOME/platforms" -name "android.jar" | sort -V | tail -n 1)
+          ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
 
-          echo "Using Build-Tools: $BUILD_TOOLS"
-          echo "Using Android Platform JAR: $ANDROID_JAR"
+          echo "Locked Build-Tools: $BUILD_TOOLS"
+          echo "Locked android.jar (API 34): $ANDROID_JAR"
 
-          # 1. Download ARM64 & ARMv7 Android AAPT2 binaries
+          # 1. Download Android ARM64 & ARMv7 AAPT2 (v34.0.4 — matches API 34 android.jar)
           curl -fL "https://github.com/AndroidIDEOfficial/platform-tools/releases/download/v34.0.4/aapt2-arm64-v8a" \
             -o toolchain_work/aapt2-arm64-v8a
           curl -fL "https://github.com/AndroidIDEOfficial/platform-tools/releases/download/v34.0.4/aapt2-armeabi-v7a" \
             -o toolchain_work/aapt2-armeabi-v7a
           chmod +x toolchain_work/aapt2-arm64-v8a toolchain_work/aapt2-armeabi-v7a
 
-          # Embed inside AAR jniLibs as libaapt2.so so Android 10-15 allows execve from nativeLibraryDir
           cp toolchain_work/aapt2-arm64-v8a raaz-sdk/src/main/jniLibs/arm64-v8a/libaapt2.so
           cp toolchain_work/aapt2-armeabi-v7a raaz-sdk/src/main/jniLibs/armeabi-v7a/libaapt2.so
 
-          # 2. Download Eclipse ECJ (Java 8 Compiler for Android dalvikvm)
+          # 2. Download Eclipse ECJ (Java 8 Compiler)
           curl -fL "https://repo1.maven.org/maven2/org/eclipse/jdt/core/compiler/ecj/4.6.1/ecj-4.6.1.jar" \
             -o toolchain_work/ecj-4.6.1.jar
 
-          # 3. Pre-dex ECJ, D8, and ApkSigner into Android-ready DEX JARs (preserving .properties/.txt resources)
+          # 3. Verify reflection APIs exist in ECJ, D8, and ApkSigner before dexing
+          javap -cp toolchain_work/ecj-4.6.1.jar org.eclipse.jdt.internal.compiler.batch.Main | grep -q "compile("
+          javap -cp "$D8_JAR" com.android.tools.r8.D8 | grep -q "run("
+          javap -cp "$D8_JAR" com.android.tools.r8.D8Command | grep -q "parse("
+          javap -cp "$APKSIGNER_JAR" com.android.apksig.ApkSigner\$Builder | grep -q "setOutputApk("
+
+          # 4. Pre-dex ECJ, D8, and ApkSigner for Android ART (min-api 26 for java.nio.file support)
           mkdir -p toolchain_work/ecj_dex toolchain_work/d8_dex toolchain_work/apksigner_dex
 
-          "$D8_BIN" --release --min-api 24 --lib "$ANDROID_JAR" \
+          "$D8_BIN" --release --min-api 26 --lib "$ANDROID_JAR" \
             --output toolchain_work/ecj_dex toolchain_work/ecj-4.6.1.jar
           cp toolchain_work/ecj-4.6.1.jar toolchain_stage/ecj-dex.jar
           zip -d toolchain_stage/ecj-dex.jar '*.class' >/dev/null 2>&1 || true
           (cd toolchain_work/ecj_dex && zip -r ../../toolchain_stage/ecj-dex.jar classes*.dex >/dev/null)
 
-          "$D8_BIN" --release --min-api 24 --lib "$ANDROID_JAR" \
+          "$D8_BIN" --release --min-api 26 --lib "$ANDROID_JAR" \
             --output toolchain_work/d8_dex "$D8_JAR"
           cp "$D8_JAR" toolchain_stage/d8-dex.jar
           zip -d toolchain_stage/d8-dex.jar '*.class' >/dev/null 2>&1 || true
           (cd toolchain_work/d8_dex && zip -r ../../toolchain_stage/d8-dex.jar classes*.dex >/dev/null)
 
-          "$D8_BIN" --release --min-api 24 --lib "$ANDROID_JAR" \
+          "$D8_BIN" --release --min-api 26 --lib "$ANDROID_JAR" \
             --output toolchain_work/apksigner_dex "$APKSIGNER_JAR"
           cp "$APKSIGNER_JAR" toolchain_stage/apksigner-dex.jar
           zip -d toolchain_stage/apksigner-dex.jar '*.class' >/dev/null 2>&1 || true
           (cd toolchain_work/apksigner_dex && zip -r ../../toolchain_stage/apksigner-dex.jar classes*.dex >/dev/null)
 
-          # 4. Copy android.jar & generate Android-native PKCS8 (.pk8) + X.509 (.pem) signing keypair
+          # 5. Copy API 34 android.jar & verify aapt2 link smoke test right here in CI!
           cp "$ANDROID_JAR" toolchain_stage/android.jar
+          mkdir -p toolchain_work/smoke/res/values
+          cat << 'SMOKEXML' > toolchain_work/smoke/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.raaz.smoke">
+              <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
+              <application android:label="@string/app_name" />
+          </manifest>
+          SMOKEXML
+          cat << 'SMOKESTR' > toolchain_work/smoke/res/values/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources><string name="app_name">Smoke</string></resources>
+          SMOKESTR
+          "$AAPT2_HOST" compile --dir toolchain_work/smoke/res -o toolchain_work/smoke/res.zip
+          "$AAPT2_HOST" link -o toolchain_work/smoke/out.ap_ -I toolchain_stage/android.jar \
+            --manifest toolchain_work/smoke/AndroidManifest.xml -R toolchain_work/smoke/res.zip \
+            --java toolchain_work/smoke/gen --auto-add-overlay
+          test -s toolchain_work/smoke/out.ap_
+          echo "CI Smoke Test PASSED: aapt2 34 linked cleanly with android-34/android.jar!"
+
+          # 6. Generate Android-native signing keypair (PKCS8 .pk8 + X.509 .pem)
           openssl genrsa -out toolchain_work/raaz-key.pem 2048
           openssl req -new -x509 -key toolchain_work/raaz-key.pem \
             -out toolchain_stage/raaz-cert.x509.pem -days 10000 \
@@ -90,11 +130,11 @@ jobs:
           openssl pkcs8 -topk8 -inform PEM -outform DER \
             -in toolchain_work/raaz-key.pem -out toolchain_stage/raaz-key.pk8 -nocrypt
 
-          # Include fallback aapt2 copies inside zip as well
+          # 7. Version stamp + fallback aapt2 binaries
+          echo -n "3.1.0" > toolchain_stage/toolchain_version.txt
           cp toolchain_work/aapt2-arm64-v8a toolchain_stage/aapt2-arm64-v8a
           cp toolchain_work/aapt2-armeabi-v7a toolchain_stage/aapt2-armeabi-v7a
 
-          # 5. Package final downloadable toolchain bundle
           (cd toolchain_stage && zip -r ../releases/raaz-toolchain.zip . >/dev/null)
           ls -lh toolchain_stage/ releases/raaz-toolchain.zip
 
@@ -245,9 +285,9 @@ jobs:
           </manifest>
           EOF
 
-      - name: Generate Core Config & Engines (Auto-Linked to Repo Toolchain Release)
+      - name: Generate Core Config & Engines (Auto-Migrated to v3.1.0 Toolchain)
         run: |
-          TOOLCHAIN_RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/v3.0.0/raaz-toolchain.zip"
+          TOOLCHAIN_RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/v3.1.0/raaz-toolchain.zip"
 
           cat << EOF > raaz-sdk/src/main/java/com/raaz/sdk/RaazConfig.java
           package com.raaz.sdk;
@@ -283,12 +323,17 @@ jobs:
                   RaazConfig c = new RaazConfig();
                   String savedToken = sp.getString("bot_token", "");
                   c.telegramBotToken = (savedToken == null || savedToken.trim().isEmpty())
-                          ? DEFAULT_BOT_TOKEN
-                          : savedToken.trim();
+                          ? DEFAULT_BOT_TOKEN : savedToken.trim();
+
+                  // Auto-migrate broken v3.0.0 toolchain URL to fixed v3.1.0 API-34 toolchain
                   String savedToolchain = sp.getString("toolchain_url", "");
-                  c.toolchainZipUrl = (savedToolchain == null || savedToolchain.trim().isEmpty())
-                          ? DEFAULT_TOOLCHAIN_URL
-                          : savedToolchain.trim();
+                  if (savedToolchain == null || savedToolchain.trim().isEmpty()
+                          || savedToolchain.contains("/v3.0.0/raaz-toolchain.zip")) {
+                      c.toolchainZipUrl = DEFAULT_TOOLCHAIN_URL;
+                  } else {
+                      c.toolchainZipUrl = savedToolchain.trim();
+                  }
+
                   c.authorizedChatIds = sp.getString("auth_chats", "");
                   c.supabaseUrl = sp.getString("supabase_url", "");
                   c.supabaseAnonKey = sp.getString("supabase_key", "");
@@ -307,11 +352,10 @@ jobs:
                   SharedPreferences sp = context.getApplicationContext()
                           .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
                   String finalToken = (telegramBotToken == null || telegramBotToken.trim().isEmpty())
-                          ? DEFAULT_BOT_TOKEN
-                          : telegramBotToken.trim();
-                  String finalToolchain = (toolchainZipUrl == null || toolchainZipUrl.trim().isEmpty())
-                          ? DEFAULT_TOOLCHAIN_URL
-                          : toolchainZipUrl.trim();
+                          ? DEFAULT_BOT_TOKEN : telegramBotToken.trim();
+                  String finalToolchain = (toolchainZipUrl == null || toolchainZipUrl.trim().isEmpty()
+                          || toolchainZipUrl.contains("/v3.0.0/raaz-toolchain.zip"))
+                          ? DEFAULT_TOOLCHAIN_URL : toolchainZipUrl.trim();
                   sp.edit()
                           .putString("bot_token", finalToken)
                           .putString("toolchain_url", finalToolchain)
@@ -346,9 +390,7 @@ jobs:
                   }
               }
 
-              private String safe(String s) {
-                  return s == null ? "" : s.trim();
-              }
+              private String safe(String s) { return s == null ? "" : s.trim(); }
           }
           EOF
 
@@ -432,7 +474,6 @@ jobs:
               public static File getUploadsDir(Context context) { return ensureSubDir(getRootDir(context), "uploads"); }
               public static File getProjectsDir(Context context) { return ensureSubDir(getRootDir(context), "projects"); }
 
-              // Internal private dir for DEX jars (supports read-only chmod for Android 14/15 dalvikvm)
               public static File getToolchainDir(Context context) {
                   File dir = new File(context.getApplicationContext().getFilesDir(), "raaz_toolchain");
                   if (!dir.exists()) dir.mkdirs();
@@ -592,9 +633,7 @@ jobs:
                   try {
                       if (getContext() == null || uri == null || uri.getPath() == null) return null;
                       return StorageManager.resolveSafeFile(getContext(), uri.getPath());
-                  } catch (Exception e) {
-                      return null;
-                  }
+                  } catch (Exception e) { return null; }
               }
           }
           EOF
@@ -608,8 +647,7 @@ jobs:
               public static boolean isAuthorizedTelegramUser(RaazConfig config, String chatId) {
                   if (chatId == null || chatId.trim().isEmpty()) return false;
                   if (config == null || config.authorizedChatIds == null || config.authorizedChatIds.trim().isEmpty()) return true;
-                  String[] allowed = config.authorizedChatIds.split(",");
-                  for (String id : allowed) {
+                  for (String id : config.authorizedChatIds.split(",")) {
                       if (id.trim().equals(chatId.trim())) return true;
                   }
                   LogManager.log("SECURITY", "Blocked unauthorized chatId: " + chatId);
@@ -637,17 +675,14 @@ jobs:
                       List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
                       for (NetworkInterface intf : interfaces) {
                           if (!intf.isUp() || intf.isLoopback()) continue;
-                          List<InetAddress> addrs = Collections.list(intf.getInetAddresses());
-                          for (InetAddress addr : addrs) {
+                          for (InetAddress addr : Collections.list(intf.getInetAddresses())) {
                               if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
                                   String ip = addr.getHostAddress();
                                   if (ip != null && !ip.startsWith("127.")) return ip;
                               }
                           }
                       }
-                  } catch (Exception e) {
-                      LogManager.log("NETWORK", "IP lookup error: " + e.getMessage());
-                  }
+                  } catch (Exception ignored) {}
                   return "127.0.0.1";
               }
 
@@ -659,9 +694,7 @@ jobs:
                       if (net == null) return false;
                       NetworkCapabilities caps = cm.getNetworkCapabilities(net);
                       return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
-                  } catch (Exception e) {
-                      return false;
-                  }
+                  } catch (Exception e) { return false; }
               }
           }
           EOF
@@ -686,8 +719,7 @@ jobs:
 
               public static void syncRemoteConfigAsync(final Context context) {
                   new Thread(new Runnable() {
-                      @Override
-                      public void run() {
+                      @Override public void run() {
                           RaazConfig config = RaazConfig.load(context);
                           if (config.supabaseUrl == null || config.supabaseUrl.isEmpty()
                                   || config.supabaseAnonKey == null || config.supabaseAnonKey.isEmpty()) {
@@ -697,21 +729,17 @@ jobs:
                           HttpURLConnection conn = null;
                           try {
                               String base = config.supabaseUrl.endsWith("/")
-                                      ? config.supabaseUrl.substring(0, config.supabaseUrl.length() - 1)
-                                      : config.supabaseUrl;
-                              URL url = new URL(base + "/rest/v1/raaz_config?select=*&limit=1");
-                              conn = (HttpURLConnection) url.openConnection();
+                                      ? config.supabaseUrl.substring(0, config.supabaseUrl.length() - 1) : config.supabaseUrl;
+                              conn = (HttpURLConnection) new URL(base + "/rest/v1/raaz_config?select=*&limit=1").openConnection();
                               conn.setRequestMethod("GET");
                               conn.setConnectTimeout(8000);
                               conn.setReadTimeout(8000);
                               conn.setRequestProperty("apikey", config.supabaseAnonKey);
                               conn.setRequestProperty("Authorization", "Bearer " + config.supabaseAnonKey);
-                              conn.setRequestProperty("Accept", "application/json");
                               int code = conn.getResponseCode();
                               if (code >= 200 && code < 300) {
                                   BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-                                  StringBuilder sb = new StringBuilder();
-                                  String line;
+                                  StringBuilder sb = new StringBuilder(); String line;
                                   while ((line = br.readLine()) != null) sb.append(line);
                                   br.close();
                                   JSONArray arr = new JSONArray(sb.toString());
@@ -725,33 +753,24 @@ jobs:
                                       config.save(context);
                                   }
                                   lastRemoteSyncStatus = "Supabase Synced OK";
-                              } else {
-                                  lastRemoteSyncStatus = "Supabase HTTP " + code;
-                              }
+                              } else { lastRemoteSyncStatus = "Supabase HTTP " + code; }
                           } catch (Exception e) {
                               lastRemoteSyncStatus = "Sync Error: " + e.getMessage();
-                          } finally {
-                              if (conn != null) conn.disconnect();
-                          }
+                          } finally { if (conn != null) conn.disconnect(); }
                       }
                   }, "RaazConfigSync").start();
               }
 
               public static String triggerGitHubCloudBuild(Context context) {
                   RaazConfig config = RaazConfig.load(context);
-                  if (config.githubRepo == null || config.githubRepo.isEmpty()
-                          || config.githubToken == null || config.githubToken.isEmpty()) {
-                      return "GitHub Cloud Build not configured.\nSet via:\n/setgithub owner/repo build-apk.yml ghp_xxx";
+                  if (config.githubRepo == null || config.githubRepo.isEmpty() || config.githubToken == null || config.githubToken.isEmpty()) {
+                      return "GitHub Cloud Build not configured.\nUse: /setgithub owner/repo build-apk.yml ghp_xxx";
                   }
                   HttpURLConnection conn = null;
                   try {
-                      String api = "https://api.github.com/repos/" + config.githubRepo
-                              + "/actions/workflows/" + config.githubWorkflow + "/dispatches";
+                      String api = "https://api.github.com/repos/" + config.githubRepo + "/actions/workflows/" + config.githubWorkflow + "/dispatches";
                       conn = (HttpURLConnection) new URL(api).openConnection();
-                      conn.setRequestMethod("POST");
-                      conn.setDoOutput(true);
-                      conn.setConnectTimeout(10000);
-                      conn.setReadTimeout(10000);
+                      conn.setRequestMethod("POST"); conn.setDoOutput(true);
                       conn.setRequestProperty("Authorization", "Bearer " + config.githubToken);
                       conn.setRequestProperty("Accept", "application/vnd.github+json");
                       conn.setRequestProperty("Content-Type", "application/json");
@@ -759,15 +778,11 @@ jobs:
                       os.write("{\"ref\":\"main\"}".getBytes(StandardCharsets.UTF_8));
                       os.close();
                       int code = conn.getResponseCode();
-                      if (code == 204 || (code >= 200 && code < 300)) {
-                          return "Cloud APK Build Triggered!\nRepo: " + config.githubRepo + "\nWorkflow: " + config.githubWorkflow;
-                      }
-                      return "GitHub Trigger failed (HTTP " + code + ")";
-                  } catch (Exception e) {
-                      return "Cloud build error: " + e.getMessage();
-                  } finally {
-                      if (conn != null) conn.disconnect();
-                  }
+                      return (code == 204 || (code >= 200 && code < 300))
+                              ? "Cloud Build Triggered for " + config.githubRepo + " (" + config.githubWorkflow + ")"
+                              : "GitHub Trigger failed (HTTP " + code + ")";
+                  } catch (Exception e) { return "Cloud build error: " + e.getMessage(); }
+                  finally { if (conn != null) conn.disconnect(); }
               }
           }
           EOF
@@ -793,42 +808,36 @@ jobs:
               public static volatile String LAST_MEDIA_LAN_PATH = "";
 
               public static void openMedia(Context context, String type, String source, String title, String lanRelPath) {
-                  LAST_MEDIA_TYPE = type;
-                  LAST_MEDIA_SOURCE = source;
+                  LAST_MEDIA_TYPE = type; LAST_MEDIA_SOURCE = source;
                   LAST_MEDIA_TITLE = title != null ? title : "RAAZ Media";
                   LAST_MEDIA_LAN_PATH = lanRelPath != null ? lanRelPath : "";
-                  LogManager.log("MEDIA", "Opening " + type + ": " + LAST_MEDIA_TITLE);
-
                   Intent intent = new Intent(context.getApplicationContext(), RaazMediaActivity.class);
                   intent.putExtra(RaazMediaActivity.EXTRA_TYPE, type);
                   intent.putExtra(RaazMediaActivity.EXTRA_SOURCE, source);
                   intent.putExtra(RaazMediaActivity.EXTRA_TITLE, LAST_MEDIA_TITLE);
                   intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                   try { context.getApplicationContext().startActivity(intent); } catch (Exception ignored) {}
-                  postMediaNotification(context, type, LAST_MEDIA_TITLE, intent);
+                  postNotification(context, type, LAST_MEDIA_TITLE, intent);
               }
 
               public static void openLocalMediaFile(Context context, File file) {
-                  String type = StorageManager.isVideoFile(file.getName()) ? "video" : "image";
-                  openMedia(context, type, file.getAbsolutePath(), file.getName(), StorageManager.getRelativePath(context, file));
+                  openMedia(context, StorageManager.isVideoFile(file.getName()) ? "video" : "image",
+                          file.getAbsolutePath(), file.getName(), StorageManager.getRelativePath(context, file));
               }
 
-              private static void postMediaNotification(Context context, String type, String title, Intent intent) {
+              private static void postNotification(Context context, String type, String title, Intent intent) {
                   try {
                       NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
                       if (nm == null) return;
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                          nm.createNotificationChannel(new NotificationChannel(
-                                  MEDIA_CHANNEL, "RAAZ Media & Updates", NotificationManager.IMPORTANCE_HIGH));
+                          nm.createNotificationChannel(new NotificationChannel(MEDIA_CHANNEL, "RAAZ Media & Updates", NotificationManager.IMPORTANCE_HIGH));
                       }
-                      int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-                      if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+                      int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
                       PendingIntent pi = PendingIntent.getActivity(context, 8091, intent, flags);
                       Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                               ? new Notification.Builder(context, MEDIA_CHANNEL) : new Notification.Builder(context);
                       nm.notify(8091, b.setContentTitle("RAAZ " + type.toUpperCase() + " Ready")
-                              .setContentText("Tap to open: " + title)
-                              .setSmallIcon(android.R.drawable.ic_media_play)
+                              .setContentText("Tap to open: " + title).setSmallIcon(android.R.drawable.ic_media_play)
                               .setAutoCancel(true).setContentIntent(pi).build());
                   } catch (Exception ignored) {}
               }
@@ -869,13 +878,11 @@ jobs:
                   HttpURLConnection conn = null;
                   try {
                       conn = (HttpURLConnection) new URL(config.updateManifestUrl).openConnection();
-                      conn.setConnectTimeout(10000);
-                      conn.setReadTimeout(10000);
+                      conn.setConnectTimeout(10000); conn.setReadTimeout(10000);
                       int code = conn.getResponseCode();
                       if (code >= 200 && code < 300) {
                           BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-                          StringBuilder sb = new StringBuilder();
-                          String line;
+                          StringBuilder sb = new StringBuilder(); String line;
                           while ((line = br.readLine()) != null) sb.append(line);
                           br.close();
                           JSONObject json = new JSONObject(sb.toString());
@@ -887,11 +894,8 @@ jobs:
                           return "Up to date! Running v" + RAAZSDK.VERSION;
                       }
                       return "Update check failed (HTTP " + code + ")";
-                  } catch (Exception e) {
-                      return "Update check error: " + e.getMessage();
-                  } finally {
-                      if (conn != null) conn.disconnect();
-                  }
+                  } catch (Exception e) { return "Update check error: " + e.getMessage(); }
+                  finally { if (conn != null) conn.disconnect(); }
               }
 
               public static String downloadAndInstallApk(Context context, String apkUrl, String fileName) {
@@ -899,25 +903,17 @@ jobs:
                   try {
                       File outFile = new File(StorageManager.getUpdatesDir(context), StorageManager.sanitizeFileName(fileName));
                       conn = (HttpURLConnection) new URL(apkUrl).openConnection();
-                      conn.setInstanceFollowRedirects(true);
-                      conn.setConnectTimeout(15000);
-                      conn.setReadTimeout(60000);
+                      conn.setInstanceFollowRedirects(true); conn.setConnectTimeout(15000); conn.setReadTimeout(60000);
                       int code = conn.getResponseCode();
                       if (code < 200 || code >= 300) return "APK download failed (HTTP " + code + ")";
                       InputStream in = conn.getInputStream();
                       FileOutputStream fos = new FileOutputStream(outFile);
-                      byte[] buf = new byte[16384];
-                      int len;
+                      byte[] buf = new byte[16384]; int len;
                       while ((len = in.read(buf)) != -1) fos.write(buf, 0, len);
-                      fos.flush();
-                      fos.close();
-                      in.close();
+                      fos.close(); in.close();
                       return installApk(context, outFile);
-                  } catch (Exception e) {
-                      return "APK Download Error: " + e.getMessage();
-                  } finally {
-                      if (conn != null) conn.disconnect();
-                  }
+                  } catch (Exception e) { return "APK Download Error: " + e.getMessage(); }
+                  finally { if (conn != null) conn.disconnect(); }
               }
 
               public static File getLatestLocalApk(Context context) {
@@ -939,40 +935,37 @@ jobs:
                       Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + appCtx.getPackageName()));
                       perm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                       try { appCtx.startActivity(perm); } catch (Exception ignored) {}
-                      postInstallNotification(appCtx, "Allow Install Unknown Apps", "Tap to allow installing " + apkFile.getName(), perm);
-                      return "APK saved (" + StorageManager.formatSize(apkFile.length()) + "). Allow 'Install unknown apps' on phone, then tap Install Latest APK.";
+                      postNotification(appCtx, "Allow Unknown Apps", "Tap to allow installing " + apkFile.getName(), perm);
+                      return "APK saved (" + StorageManager.formatSize(apkFile.length()) + "). Allow 'Install unknown apps', then tap Install.";
                   }
                   Uri uri = RaazFileProvider.getUriForFile(appCtx, apkFile);
                   Intent install = new Intent(Intent.ACTION_VIEW);
                   install.setDataAndType(uri, "application/vnd.android.package-archive");
                   install.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                   try { appCtx.startActivity(install); } catch (Exception ignored) {}
-                  postInstallNotification(appCtx, "RAAZ APK Ready to Install", "Tap to install " + apkFile.getName(), install);
+                  postNotification(appCtx, "RAAZ APK Ready", "Tap to install " + apkFile.getName(), install);
                   return "Installer Ready!\nFile: " + apkFile.getName() + "\nSize: " + StorageManager.formatSize(apkFile.length());
               }
 
-              private static void postInstallNotification(Context context, String title, String text, Intent intent) {
+              private static void postNotification(Context context, String title, String text, Intent intent) {
                   try {
                       NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
                       if (nm == null) return;
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                          nm.createNotificationChannel(new NotificationChannel(
-                                  UPDATE_CHANNEL, "RAAZ Media & Updates", NotificationManager.IMPORTANCE_HIGH));
+                          nm.createNotificationChannel(new NotificationChannel(UPDATE_CHANNEL, "RAAZ Media & Updates", NotificationManager.IMPORTANCE_HIGH));
                       }
-                      int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-                      if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+                      int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
                       PendingIntent pi = PendingIntent.getActivity(context, 8092, intent, flags);
                       Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                               ? new Notification.Builder(context, UPDATE_CHANNEL) : new Notification.Builder(context);
                       nm.notify(8092, b.setContentTitle(title).setContentText(text)
-                              .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                              .setAutoCancel(true).setContentIntent(pi).build());
+                              .setSmallIcon(android.R.drawable.stat_sys_download_done).setAutoCancel(true).setContentIntent(pi).build());
                   } catch (Exception ignored) {}
               }
           }
           EOF
 
-      - name: Generate On-Device APK Compiler Engine (aapt2 + ecj/javac + d8 + apksigner)
+      - name: Generate Fixed On-Device APK Compiler (API-34 Verified + In-Process DexClassLoader + 4-Byte Aligned APK)
         run: |
           cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/compiler/ToolchainManager.java
           package com.raaz.sdk.compiler;
@@ -982,21 +975,23 @@ jobs:
           import com.raaz.sdk.RaazConfig;
           import com.raaz.sdk.engine.LogManager;
           import com.raaz.sdk.engine.StorageManager;
+          import java.io.BufferedReader;
           import java.io.File;
           import java.io.FileInputStream;
           import java.io.FileOutputStream;
           import java.io.InputStream;
+          import java.io.InputStreamReader;
           import java.net.HttpURLConnection;
           import java.net.URL;
           import java.util.zip.ZipEntry;
           import java.util.zip.ZipInputStream;
 
           public class ToolchainManager {
+              public static final String REQUIRED_VERSION = "3.1.0";
               public static volatile String STATUS = "Not Installed";
               public static volatile boolean IS_DOWNLOADING = false;
 
               public static File getAapt2Executable(Context context) {
-                  // Primary: nativeLibraryDir/libaapt2.so (works on Android 10-15 SELinux!)
                   String nativeDir = context.getApplicationInfo().nativeLibraryDir;
                   if (nativeDir != null) {
                       File libAapt2 = new File(nativeDir, "libaapt2.so");
@@ -1004,11 +999,10 @@ jobs:
                           return libAapt2;
                       }
                   }
-                  // Fallback: downloaded toolchain dir (Android <10 or custom)
                   File dir = StorageManager.getToolchainDir(context);
-                  String abi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0) ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
+                  String abi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length() > 0) ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
                   File f = new File(dir, abi.contains("64") ? "aapt2-arm64-v8a" : "aapt2-armeabi-v7a");
-                  if (f.exists()) {
+                  if (f.exists() && f.length() > 100000) {
                       f.setExecutable(true, false);
                       return f;
                   }
@@ -1021,34 +1015,49 @@ jobs:
               public static File getAndroidJar(Context context) { return new File(StorageManager.getToolchainDir(context), "android.jar"); }
               public static File getSigningKeyPk8(Context context) { return new File(StorageManager.getToolchainDir(context), "raaz-key.pk8"); }
               public static File getSigningCertPem(Context context) { return new File(StorageManager.getToolchainDir(context), "raaz-cert.x509.pem"); }
+              public static File getVersionFile(Context context) { return new File(StorageManager.getToolchainDir(context), "toolchain_version.txt"); }
+
+              public static String getInstalledVersion(Context context) {
+                  File vf = getVersionFile(context);
+                  if (!vf.exists()) return "old/none";
+                  try {
+                      BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(vf)));
+                      String line = br.readLine();
+                      br.close();
+                      return line != null ? line.trim() : "unknown";
+                  } catch (Exception e) { return "unknown"; }
+              }
 
               public static boolean isToolchainReady(Context context) {
                   File aapt2 = getAapt2Executable(context);
-                  return aapt2 != null && aapt2.exists()
-                          && getEcjDex(context).exists()
-                          && getD8Dex(context).exists()
-                          && getApkSignerDex(context).exists()
-                          && getAndroidJar(context).exists()
-                          && getSigningKeyPk8(context).exists()
-                          && getSigningCertPem(context).exists();
+                  return REQUIRED_VERSION.equals(getInstalledVersion(context))
+                          && aapt2 != null && aapt2.exists()
+                          && getEcjDex(context).length() > 200000
+                          && getD8Dex(context).length() > 500000
+                          && getApkSignerDex(context).length() > 100000
+                          && getAndroidJar(context).length() > 5000000
+                          && getSigningKeyPk8(context).length() > 100
+                          && getSigningCertPem(context).length() > 100;
               }
 
               public static String getStatusReport(Context context) {
                   File aapt2 = getAapt2Executable(context);
-                  return "Compiler Toolchain Status\n\n"
+                  String instVer = getInstalledVersion(context);
+                  return "Compiler Toolchain Status (Need v" + REQUIRED_VERSION + ")\n\n"
+                          + "Installed Ver: " + instVer + "\n"
                           + "aapt2 (Native): " + (aapt2 != null ? "READY (" + aapt2.getName() + ")" : "MISSING") + "\n"
-                          + "javac (ECJ DEX): " + (getEcjDex(context).exists() ? "READY" : "NOT DOWNLOADED") + "\n"
-                          + "d8 (DEX Compiler): " + (getD8Dex(context).exists() ? "READY" : "NOT DOWNLOADED") + "\n"
-                          + "apksigner (V1+V2): " + (getApkSignerDex(context).exists() ? "READY" : "NOT DOWNLOADED") + "\n"
-                          + "android.jar: " + (getAndroidJar(context).exists() ? "READY (" + StorageManager.formatSize(getAndroidJar(context).length()) + ")" : "NOT DOWNLOADED") + "\n"
-                          + "Signing Keys: " + (getSigningKeyPk8(context).exists() ? "READY" : "NOT DOWNLOADED") + "\n"
-                          + "State: " + (isToolchainReady(context) ? "READY TO COMPILE APKs!" : STATUS);
+                          + "android.jar (API 34): " + (getAndroidJar(context).length() > 5000000 ? "READY (" + StorageManager.formatSize(getAndroidJar(context).length()) + ")" : "MISSING") + "\n"
+                          + "javac (ECJ DEX): " + (getEcjDex(context).length() > 200000 ? "READY" : "MISSING") + "\n"
+                          + "d8 (DEX Compiler): " + (getD8Dex(context).length() > 500000 ? "READY" : "MISSING") + "\n"
+                          + "apksigner (V1+V2): " + (getApkSignerDex(context).length() > 100000 ? "READY" : "MISSING") + "\n"
+                          + "Signing Keys: " + (getSigningKeyPk8(context).length() > 100 ? "READY" : "MISSING") + "\n"
+                          + "State: " + (isToolchainReady(context) ? "READY TO COMPILE APKs!" : "Tap Download/Setup Toolchain");
               }
 
               public static String downloadAndInstallToolchain(Context context, String customUrl) {
                   if (IS_DOWNLOADING) return "Toolchain download already in progress...";
                   IS_DOWNLOADING = true;
-                  STATUS = "Downloading toolchain...";
+                  STATUS = "Downloading v" + REQUIRED_VERSION + "...";
                   HttpURLConnection conn = null;
                   File zipFile = null;
                   try {
@@ -1060,10 +1069,18 @@ jobs:
                           return "Toolchain URL not set. Use:\n/setup_compiler https://.../raaz-toolchain.zip";
                       }
 
-                      LogManager.log("COMPILER", "Downloading toolchain from: " + urlStr);
+                      LogManager.log("COMPILER", "Downloading v" + REQUIRED_VERSION + " toolchain: " + urlStr);
                       File tcDir = StorageManager.getToolchainDir(context);
-                      zipFile = new File(tcDir, "raaz-toolchain.zip");
+                      // Clean old incompatible toolchain files first
+                      File[] oldFiles = tcDir.listFiles();
+                      if (oldFiles != null) {
+                          for (File old : oldFiles) {
+                              old.setWritable(true);
+                              old.delete();
+                          }
+                      }
 
+                      zipFile = new File(tcDir, "raaz-toolchain.zip");
                       conn = (HttpURLConnection) new URL(urlStr).openConnection();
                       conn.setInstanceFollowRedirects(true);
                       conn.setConnectTimeout(20000);
@@ -1071,7 +1088,7 @@ jobs:
                       int code = conn.getResponseCode();
                       if (code < 200 || code >= 300) {
                           STATUS = "HTTP " + code;
-                          return "Download failed (HTTP " + code + "). Make sure repo/release v3.0.0 is accessible or pass direct URL.";
+                          return "Download failed (HTTP " + code + "). Check Release v" + REQUIRED_VERSION + " is public or pass direct URL.";
                       }
 
                       InputStream in = conn.getInputStream();
@@ -1086,28 +1103,25 @@ jobs:
                       fos.flush();
                       fos.close();
                       in.close();
-                      LogManager.log("COMPILER", "Downloaded toolchain zip (" + StorageManager.formatSize(total) + "), extracting...");
+                      LogManager.log("COMPILER", "Downloaded toolchain (" + StorageManager.formatSize(total) + "), extracting...");
                       STATUS = "Extracting...";
 
-                      // Extract all files cleanly & set read-only on DEX jars for Android 14/15 safety
                       ZipInputStream zis = new ZipInputStream(new FileInputStream(zipFile));
                       ZipEntry entry;
                       while ((entry = zis.getNextEntry()) != null) {
                           if (entry.isDirectory()) continue;
                           String name = new File(entry.getName()).getName();
                           File out = new File(tcDir, name);
-                          if (out.exists()) {
-                              out.setWritable(true);
-                              out.delete();
-                          }
+                          if (out.exists()) { out.setWritable(true); out.delete(); }
                           FileOutputStream outFos = new FileOutputStream(out);
                           int r;
                           while ((r = zis.read(buf)) != -1) outFos.write(buf, 0, r);
                           outFos.flush();
                           outFos.close();
 
+                          out.setReadable(true, false);
                           if (name.endsWith("-dex.jar")) {
-                              out.setReadOnly();
+                              out.setReadOnly(); // Required by Android 14/15 DexClassLoader
                           } else if (name.startsWith("aapt2-")) {
                               out.setExecutable(true, false);
                           }
@@ -1116,9 +1130,9 @@ jobs:
                       zis.close();
                       zipFile.delete();
 
-                      STATUS = isToolchainReady(context) ? "Ready" : "Incomplete";
-                      LogManager.log("COMPILER", "Toolchain setup complete: " + STATUS);
-                      return "Toolchain Installed Successfully!\n\n" + getStatusReport(context);
+                      STATUS = isToolchainReady(context) ? "Ready (v" + REQUIRED_VERSION + ")" : "Incomplete";
+                      LogManager.log("COMPILER", "Toolchain setup finished: " + STATUS);
+                      return "Toolchain v" + REQUIRED_VERSION + " Installed!\n\n" + getStatusReport(context);
                   } catch (Exception e) {
                       STATUS = "Error: " + e.getMessage();
                       LogManager.log("COMPILER", "Toolchain error: " + e.getMessage());
@@ -1138,14 +1152,29 @@ jobs:
           import android.content.Context;
           import com.raaz.sdk.engine.LogManager;
           import com.raaz.sdk.engine.StorageManager;
+          import dalvik.system.DexClassLoader;
           import java.io.BufferedReader;
+          import java.io.ByteArrayOutputStream;
           import java.io.File;
           import java.io.FileInputStream;
           import java.io.FileOutputStream;
+          import java.io.FilterOutputStream;
           import java.io.IOException;
           import java.io.InputStreamReader;
+          import java.io.OutputStream;
+          import java.io.PrintWriter;
+          import java.io.StringWriter;
+          import java.lang.reflect.Constructor;
+          import java.lang.reflect.InvocationTargetException;
+          import java.lang.reflect.Method;
           import java.nio.charset.StandardCharsets;
+          import java.security.KeyFactory;
+          import java.security.PrivateKey;
+          import java.security.cert.CertificateFactory;
+          import java.security.cert.X509Certificate;
+          import java.security.spec.PKCS8EncodedKeySpec;
           import java.util.ArrayList;
+          import java.util.Collections;
           import java.util.List;
           import java.util.zip.CRC32;
           import java.util.zip.ZipEntry;
@@ -1153,6 +1182,10 @@ jobs:
           import java.util.zip.ZipOutputStream;
 
           public class ApkCompilerEngine {
+
+              private static DexClassLoader cachedEcjLoader;
+              private static DexClassLoader cachedD8Loader;
+              private static DexClassLoader cachedSignerLoader;
 
               public static class CompileResult {
                   public boolean success;
@@ -1179,7 +1212,7 @@ jobs:
                           + "    package=\"" + cleanPkg + "\"\n"
                           + "    android:versionCode=\"1\"\n"
                           + "    android:versionName=\"1.0\">\n"
-                          + "    <uses-sdk android:minSdkVersion=\"24\" android:targetSdkVersion=\"28\" />\n"
+                          + "    <uses-sdk android:minSdkVersion=\"24\" android:targetSdkVersion=\"34\" />\n"
                           + "    <uses-permission android:name=\"android.permission.INTERNET\" />\n"
                           + "    <application android:label=\"@string/app_name\"\n"
                           + "        android:theme=\"@android:style/Theme.Material.NoActionBar\">\n"
@@ -1222,7 +1255,7 @@ jobs:
                           + "        title.setGravity(Gravity.CENTER);\n"
                           + "        root.addView(title);\n\n"
                           + "        TextView sub = new TextView(this);\n"
-                          + "        sub.setText(\"Compiled directly on Android via RAAZ SDK\\n(aapt2 + ecj + d8 + apksigner)\");\n"
+                          + "        sub.setText(\"Compiled directly on Android via RAAZ SDK v3.1\");\n"
                           + "        sub.setTextColor(Color.parseColor(\"#4ADE80\"));\n"
                           + "        sub.setTextSize(15);\n"
                           + "        sub.setGravity(Gravity.CENTER);\n"
@@ -1239,14 +1272,15 @@ jobs:
                   return projectDir;
               }
 
-              public static CompileResult compileProject(Context context, File projectDir) {
+              public static synchronized CompileResult compileProject(Context context, File projectDir) {
                   long start = System.currentTimeMillis();
                   CompileResult res = new CompileResult();
                   StringBuilder log = new StringBuilder();
 
                   if (!ToolchainManager.isToolchainReady(context)) {
                       res.success = false;
-                      res.log = "Toolchain not ready! Run /setup_compiler first.\n\n" + ToolchainManager.getStatusReport(context);
+                      res.log = "Toolchain v" + ToolchainManager.REQUIRED_VERSION + " not ready! Tap 'Setup Toolchain' first.\n\n"
+                              + ToolchainManager.getStatusReport(context);
                       return res;
                   }
                   if (projectDir == null || !projectDir.exists()) {
@@ -1268,12 +1302,7 @@ jobs:
                       File resDir = new File(projectDir, "res");
                       File srcDir = new File(projectDir, "src");
                       File libsDir = new File(projectDir, "libs");
-
-                      if (!manifest.exists()) {
-                          res.success = false;
-                          res.log = "Missing AndroidManifest.xml in " + projectDir.getName();
-                          return res;
-                      }
+                      if (!manifest.exists()) throw new RuntimeException("Missing AndroidManifest.xml");
 
                       File buildDir = new File(projectDir, "build");
                       deleteRecursive(buildDir);
@@ -1293,7 +1322,7 @@ jobs:
 
                       // STEP 1: AAPT2 COMPILE RESOURCES
                       log.append("[1/5] aapt2 compile...\n");
-                      LogManager.log("COMPILER", "Step 1: aapt2 compile");
+                      LogManager.log("COMPILER", "[1/5] aapt2 compile");
                       if (resDir.exists() && resDir.list() != null && resDir.list().length > 0) {
                           List<String> cCmd = new ArrayList<String>();
                           cCmd.add(aapt2.getAbsolutePath());
@@ -1306,9 +1335,9 @@ jobs:
                           if (!resZip.exists()) throw new RuntimeException("aapt2 compile failed:\n" + out);
                       }
 
-                      // STEP 2: AAPT2 LINK RESOURCES + GENERATE R.java
+                      // STEP 2: AAPT2 LINK RESOURCES (API 34 matched android.jar)
                       log.append("[2/5] aapt2 link...\n");
-                      LogManager.log("COMPILER", "Step 2: aapt2 link");
+                      LogManager.log("COMPILER", "[2/5] aapt2 link");
                       List<String> lCmd = new ArrayList<String>();
                       lCmd.add(aapt2.getAbsolutePath());
                       lCmd.add("link");
@@ -1320,6 +1349,10 @@ jobs:
                       lCmd.add(manifest.getAbsolutePath());
                       lCmd.add("--java");
                       lCmd.add(genDir.getAbsolutePath());
+                      lCmd.add("--min-sdk-version");
+                      lCmd.add("24");
+                      lCmd.add("--target-sdk-version");
+                      lCmd.add("34");
                       lCmd.add("--auto-add-overlay");
                       if (resZip.exists()) {
                           lCmd.add("-R");
@@ -1328,131 +1361,163 @@ jobs:
                       String linkOut = runProcess(lCmd, projectDir);
                       if (!resourcesAp.exists()) throw new RuntimeException("aapt2 link failed:\n" + linkOut);
 
-                      // Collect extra JARs in project/libs/
+                      // Collect optional extra JARs from project/libs/
                       List<File> extraJars = new ArrayList<File>();
                       if (libsDir.exists()) {
                           File[] libFiles = libsDir.listFiles();
                           if (libFiles != null) {
                               for (File lf : libFiles) {
-                                  if (lf.isFile() && lf.getName().toLowerCase().endsWith(".jar")) {
-                                      extraJars.add(lf);
-                                  }
+                                  if (lf.isFile() && lf.getName().toLowerCase().endsWith(".jar")) extraJars.add(lf);
                               }
                           }
                       }
 
-                      // STEP 3: JAVA COMPILATION (ECJ via dalvikvm)
-                      log.append("[3/5] javac (ecj 1.8)...\n");
-                      LogManager.log("COMPILER", "Step 3: ecj compile");
+                      // STEP 3: JAVA 8 COMPILATION (In-Process ECJ via DexClassLoader)
+                      log.append("[3/5] javac (ecj 1.8 in-process)...\n");
+                      LogManager.log("COMPILER", "[3/5] ecj compile");
                       List<String> javaFiles = new ArrayList<String>();
                       collectFilesByExt(srcDir, ".java", javaFiles);
                       collectFilesByExt(genDir, ".java", javaFiles);
                       if (javaFiles.isEmpty()) throw new RuntimeException("No .java files found in src/");
 
                       StringBuilder cpBuilder = new StringBuilder(androidJar.getAbsolutePath());
-                      for (File jar : extraJars) {
-                          cpBuilder.append(File.pathSeparator).append(jar.getAbsolutePath());
-                      }
+                      for (File jar : extraJars) cpBuilder.append(File.pathSeparator).append(jar.getAbsolutePath());
 
-                      List<String> jCmd = new ArrayList<String>();
-                      jCmd.add("/system/bin/dalvikvm");
-                      jCmd.add("-Xmx512m");
-                      jCmd.add("-cp");
-                      jCmd.add(ecjDex.getAbsolutePath());
-                      jCmd.add("org.eclipse.jdt.internal.compiler.batch.Main");
-                      jCmd.add("-source");
-                      jCmd.add("1.8");
-                      jCmd.add("-target");
-                      jCmd.add("1.8");
-                      jCmd.add("-nowarn");
-                      jCmd.add("-proc:none");
-                      jCmd.add("-bootclasspath");
-                      jCmd.add(androidJar.getAbsolutePath());
-                      jCmd.add("-classpath");
-                      jCmd.add(cpBuilder.toString());
-                      jCmd.add("-d");
-                      jCmd.add(classesDir.getAbsolutePath());
-                      jCmd.addAll(javaFiles);
+                      List<String> ecjArgs = new ArrayList<String>();
+                      ecjArgs.add("-source"); ecjArgs.add("1.8");
+                      ecjArgs.add("-target"); ecjArgs.add("1.8");
+                      ecjArgs.add("-nowarn");
+                      ecjArgs.add("-proc:none");
+                      ecjArgs.add("-bootclasspath"); ecjArgs.add(androidJar.getAbsolutePath());
+                      ecjArgs.add("-classpath"); ecjArgs.add(cpBuilder.toString());
+                      ecjArgs.add("-d"); ecjArgs.add(classesDir.getAbsolutePath());
+                      ecjArgs.addAll(javaFiles);
 
-                      String ecjOut = runProcess(jCmd, projectDir);
+                      runEcjInProcess(context, ecjDex, ecjArgs.toArray(new String[0]));
+
                       List<String> classFiles = new ArrayList<String>();
                       collectFilesByExt(classesDir, ".class", classFiles);
-                      if (classFiles.isEmpty()) throw new RuntimeException("Java compile failed:\n" + ecjOut);
-
-                      // Package compiled .class files into classes.jar for clean D8 input
+                      if (classFiles.isEmpty()) throw new RuntimeException("No .class files generated by ECJ.");
                       zipDirectory(classesDir, classesJar);
 
-                      // STEP 4: DEX COMPILATION (D8 via dalvikvm)
-                      log.append("[4/5] d8 dexing...\n");
-                      LogManager.log("COMPILER", "Step 4: d8 dex");
-                      List<String> dCmd = new ArrayList<String>();
-                      dCmd.add("/system/bin/dalvikvm");
-                      dCmd.add("-Xmx512m");
-                      dCmd.add("-cp");
-                      dCmd.add(d8Dex.getAbsolutePath());
-                      dCmd.add("com.android.tools.r8.D8");
-                      dCmd.add("--release");
-                      dCmd.add("--min-api");
-                      dCmd.add("24");
-                      dCmd.add("--lib");
-                      dCmd.add(androidJar.getAbsolutePath());
-                      dCmd.add("--output");
-                      dCmd.add(dexDir.getAbsolutePath());
-                      dCmd.add(classesJar.getAbsolutePath());
-                      for (File jar : extraJars) {
-                          dCmd.add(jar.getAbsolutePath());
-                      }
-                      String d8Out = runProcess(dCmd, projectDir);
+                      // STEP 4: DEX COMPILATION (In-Process D8 via DexClassLoader)
+                      log.append("[4/5] d8 dexing (in-process)...\n");
+                      LogManager.log("COMPILER", "[4/5] d8 dex");
+                      List<String> d8Args = new ArrayList<String>();
+                      d8Args.add("--release");
+                      d8Args.add("--min-api"); d8Args.add("24");
+                      d8Args.add("--lib"); d8Args.add(androidJar.getAbsolutePath());
+                      d8Args.add("--output"); d8Args.add(dexDir.getAbsolutePath());
+                      d8Args.add(classesJar.getAbsolutePath());
+                      for (File jar : extraJars) d8Args.add(jar.getAbsolutePath());
+
+                      runD8InProcess(context, d8Dex, d8Args.toArray(new String[0]));
+
                       File primaryDex = new File(dexDir, "classes.dex");
-                      if (!primaryDex.exists()) throw new RuntimeException("D8 dexing failed:\n" + d8Out);
+                      if (!primaryDex.exists()) throw new RuntimeException("D8 did not produce classes.dex");
 
-                      // Package resources.ap_ + classes*.dex -> unsigned.apk
-                      mergeApk(resourcesAp, dexDir, unsignedApk);
+                      // Merge resources.ap_ + classes*.dex with 4-byte aligned STORED resources.arsc
+                      mergeAlignedApk(resourcesAp, dexDir, unsignedApk);
 
-                      // STEP 5: SIGN APK (apksigner via dalvikvm)
-                      log.append("[5/5] apksigner (V1+V2)...\n");
-                      LogManager.log("COMPILER", "Step 5: apksigner");
-                      List<String> sCmd = new ArrayList<String>();
-                      sCmd.add("/system/bin/dalvikvm");
-                      sCmd.add("-Xmx256m");
-                      sCmd.add("-cp");
-                      sCmd.add(signerDex.getAbsolutePath());
-                      sCmd.add("com.android.apksigner.ApkSignerTool");
-                      sCmd.add("sign");
-                      sCmd.add("--key");
-                      sCmd.add(keyPk8.getAbsolutePath());
-                      sCmd.add("--cert");
-                      sCmd.add(certPem.getAbsolutePath());
-                      sCmd.add("--v1-signing-enabled");
-                      sCmd.add("true");
-                      sCmd.add("--v2-signing-enabled");
-                      sCmd.add("true");
-                      sCmd.add("--min-sdk-version");
-                      sCmd.add("24");
-                      sCmd.add("--out");
-                      sCmd.add(outSignedApk.getAbsolutePath());
-                      sCmd.add(unsignedApk.getAbsolutePath());
-                      String signOut = runProcess(sCmd, projectDir);
+                      // STEP 5: SIGN APK (In-Process ApkSigner V1 + V2 via DexClassLoader)
+                      log.append("[5/5] apksigner (V1+V2 in-process)...\n");
+                      LogManager.log("COMPILER", "[5/5] apksigner");
+                      runApkSignerInProcess(context, signerDex, keyPk8, certPem, unsignedApk, outSignedApk);
+
                       if (!outSignedApk.exists() || outSignedApk.length() < 1000) {
-                          throw new RuntimeException("apksigner failed:\n" + signOut);
+                          throw new RuntimeException("Signed APK output was not created.");
                       }
 
                       res.success = true;
                       res.signedApk = outSignedApk;
                       res.durationMs = System.currentTimeMillis() - start;
-                      log.append("BUILD SUCCESS in ").append(res.durationMs / 1000.0).append("s\n");
+                      log.append("BUILD SUCCESS in ").append(String.format(java.util.Locale.US, "%.2f", res.durationMs / 1000.0)).append("s\n");
                       log.append("APK: ").append(outSignedApk.getName())
                               .append(" (").append(StorageManager.formatSize(outSignedApk.length())).append(")");
                       res.log = log.toString();
                       LogManager.log("COMPILER", "BUILD SUCCESS: " + outSignedApk.getName());
-                  } catch (Exception e) {
+                  } catch (Throwable t) {
+                      Throwable cause = (t instanceof InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
                       res.success = false;
                       res.durationMs = System.currentTimeMillis() - start;
-                      log.append("FAILED: ").append(e.getMessage());
+                      log.append("FAILED: ").append(cause.getMessage() != null ? cause.getMessage() : cause.toString());
                       res.log = log.toString();
-                      LogManager.log("COMPILER", "BUILD FAILED: " + e.getMessage());
+                      LogManager.log("COMPILER", "BUILD FAILED: " + cause.getMessage());
                   }
                   return res;
+              }
+
+              private static DexClassLoader loadToolDex(Context context, File dexJar, String cacheName) {
+                  dexJar.setReadOnly(); // Strict Android 14/15 requirement
+                  File optDir = new File(context.getApplicationContext().getCodeCacheDir(), cacheName);
+                  if (!optDir.exists()) optDir.mkdirs();
+                  return new DexClassLoader(dexJar.getAbsolutePath(), optDir.getAbsolutePath(), null, ApkCompilerEngine.class.getClassLoader());
+              }
+
+              private static void runEcjInProcess(Context context, File ecjDex, String[] args) throws Exception {
+                  if (cachedEcjLoader == null) cachedEcjLoader = loadToolDex(context, ecjDex, "opt_ecj_v31");
+                  Class<?> mainCls = cachedEcjLoader.loadClass("org.eclipse.jdt.internal.compiler.batch.Main");
+                  Class<?> progressCls = cachedEcjLoader.loadClass("org.eclipse.jdt.core.compiler.CompilationProgress");
+                  Method compileMethod = mainCls.getMethod("compile", String[].class, PrintWriter.class, PrintWriter.class, progressCls);
+
+                  StringWriter outSw = new StringWriter();
+                  StringWriter errSw = new StringWriter();
+                  PrintWriter outPw = new PrintWriter(outSw);
+                  PrintWriter errPw = new PrintWriter(errSw);
+
+                  Boolean ok = (Boolean) compileMethod.invoke(null, args, outPw, errPw, null);
+                  outPw.flush();
+                  errPw.flush();
+                  if (ok == null || !ok.booleanValue()) {
+                      String details = errSw.toString().trim();
+                      if (details.isEmpty()) details = outSw.toString().trim();
+                      throw new RuntimeException("Java compile error:\n" + details);
+                  }
+              }
+
+              private static void runD8InProcess(Context context, File d8Dex, String[] args) throws Exception {
+                  if (cachedD8Loader == null) cachedD8Loader = loadToolDex(context, d8Dex, "opt_d8_v31");
+                  Class<?> originCls = cachedD8Loader.loadClass("com.android.tools.r8.origin.Origin");
+                  Class<?> d8CmdCls = cachedD8Loader.loadClass("com.android.tools.r8.D8Command");
+                  Class<?> d8Cls = cachedD8Loader.loadClass("com.android.tools.r8.D8");
+
+                  Object unknownOrigin = originCls.getMethod("unknown").invoke(null);
+                  Method parseMethod = d8CmdCls.getMethod("parse", String[].class, originCls);
+                  Object builder = parseMethod.invoke(null, args, unknownOrigin);
+                  Object command = builder.getClass().getMethod("build").invoke(builder);
+                  d8Cls.getMethod("run", d8CmdCls).invoke(null, command);
+              }
+
+              private static void runApkSignerInProcess(Context context, File signerDex, File keyPk8, File certPem, File inApk, File outApk) throws Exception {
+                  if (cachedSignerLoader == null) cachedSignerLoader = loadToolDex(context, signerDex, "opt_signer_v31");
+
+                  // Load RSA PrivateKey from PKCS#8 DER
+                  byte[] keyBytes = readAllBytes(keyPk8);
+                  PrivateKey privateKey = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(keyBytes));
+
+                  // Load X.509 Certificate from PEM
+                  FileInputStream certIn = new FileInputStream(certPem);
+                  X509Certificate cert;
+                  try {
+                      cert = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(certIn);
+                  } finally {
+                      certIn.close();
+                  }
+
+                  Class<?> scBuilderCls = cachedSignerLoader.loadClass("com.android.apksig.ApkSigner$SignerConfig$Builder");
+                  Constructor<?> scCtor = scBuilderCls.getConstructor(String.class, PrivateKey.class, List.class);
+                  Object scBuilder = scCtor.newInstance("RAAZ", privateKey, Collections.singletonList(cert));
+                  Object signerConfig = scBuilderCls.getMethod("build").invoke(scBuilder);
+
+                  Class<?> asBuilderCls = cachedSignerLoader.loadClass("com.android.apksig.ApkSigner$Builder");
+                  Object asBuilder = asBuilderCls.getConstructor(List.class).newInstance(Collections.singletonList(signerConfig));
+                  asBuilderCls.getMethod("setInputApk", File.class).invoke(asBuilder, inApk);
+                  asBuilderCls.getMethod("setOutputApk", File.class).invoke(asBuilder, outApk);
+                  asBuilderCls.getMethod("setV1SigningEnabled", boolean.class).invoke(asBuilder, true);
+                  asBuilderCls.getMethod("setV2SigningEnabled", boolean.class).invoke(asBuilder, true);
+                  asBuilderCls.getMethod("setMinSdkVersion", int.class).invoke(asBuilder, 24);
+                  Object apkSigner = asBuilderCls.getMethod("build").invoke(asBuilder);
+                  apkSigner.getClass().getMethod("sign").invoke(apkSigner);
               }
 
               private static String runProcess(List<String> cmd, File workDir) throws Exception {
@@ -1463,13 +1528,9 @@ jobs:
                   BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
                   StringBuilder out = new StringBuilder();
                   String line;
-                  while ((line = br.readLine()) != null) {
-                      out.append(line).append("\n");
-                  }
+                  while ((line = br.readLine()) != null) out.append(line).append("\n");
                   int code = p.waitFor();
-                  if (code != 0) {
-                      out.append("[exit code ").append(code).append("]");
-                  }
+                  if (code != 0) out.append("[exit code ").append(code).append("]");
                   return out.toString().trim();
               }
 
@@ -1485,11 +1546,7 @@ jobs:
 
               private static void zipDirectory(File rootDir, File outZip) throws IOException {
                   ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(outZip));
-                  try {
-                      zipDirRec(rootDir, rootDir, zos);
-                  } finally {
-                      zos.close();
-                  }
+                  try { zipDirRec(rootDir, rootDir, zos); } finally { zos.close(); }
               }
 
               private static void zipDirRec(File rootDir, File current, ZipOutputStream zos) throws IOException {
@@ -1497,9 +1554,8 @@ jobs:
                   if (files == null) return;
                   byte[] buf = new byte[8192];
                   for (File f : files) {
-                      if (f.isDirectory()) {
-                          zipDirRec(rootDir, f, zos);
-                      } else {
+                      if (f.isDirectory()) zipDirRec(rootDir, f, zos);
+                      else {
                           String rel = f.getAbsolutePath().substring(rootDir.getAbsolutePath().length() + 1).replace("\\", "/");
                           zos.putNextEntry(new ZipEntry(rel));
                           FileInputStream fis = new FileInputStream(f);
@@ -1511,21 +1567,35 @@ jobs:
                   }
               }
 
-              private static void mergeApk(File resourcesAp, File dexDir, File outApk) throws IOException {
-                  ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(outApk));
+              private static class CountingOutputStream extends FilterOutputStream {
+                  long count = 0;
+                  CountingOutputStream(OutputStream out) { super(out); }
+                  @Override public void write(int b) throws IOException { out.write(b); count++; }
+                  @Override public void write(byte[] b, int off, int len) throws IOException { out.write(b, off, len); count += len; }
+              }
+
+              private static void mergeAlignedApk(File resourcesAp, File dexDir, File outApk) throws IOException {
+                  CountingOutputStream cos = new CountingOutputStream(new FileOutputStream(outApk));
+                  ZipOutputStream zos = new ZipOutputStream(cos);
                   ZipInputStream zis = new ZipInputStream(new FileInputStream(resourcesAp));
                   byte[] buf = new byte[16384];
                   try {
                       ZipEntry entry;
                       while ((entry = zis.getNextEntry()) != null) {
                           if (entry.isDirectory()) continue;
-                          java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                          ByteArrayOutputStream baos = new ByteArrayOutputStream();
                           int r;
                           while ((r = zis.read(buf)) != -1) baos.write(buf, 0, r);
                           byte[] data = baos.toByteArray();
 
                           ZipEntry outEntry = new ZipEntry(entry.getName());
                           if ("resources.arsc".equals(entry.getName()) || entry.getMethod() == ZipEntry.STORED) {
+                              zos.flush();
+                              int nameLen = entry.getName().getBytes(StandardCharsets.UTF_8).length;
+                              long dataStart = cos.count + 30L + nameLen;
+                              int pad = (int) ((4L - (dataStart % 4L)) % 4L);
+                              if (pad > 0) outEntry.setExtra(new byte[pad]);
+
                               outEntry.setMethod(ZipEntry.STORED);
                               outEntry.setSize(data.length);
                               outEntry.setCompressedSize(data.length);
@@ -1558,6 +1628,15 @@ jobs:
                   }
               }
 
+              private static byte[] readAllBytes(File f) throws IOException {
+                  FileInputStream fis = new FileInputStream(f);
+                  ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                  byte[] buf = new byte[8192]; int r;
+                  try { while ((r = fis.read(buf)) != -1) baos.write(buf, 0, r); }
+                  finally { fis.close(); }
+                  return baos.toByteArray();
+              }
+
               private static void writeText(File file, String content) throws IOException {
                   FileOutputStream fos = new FileOutputStream(file);
                   fos.write(content.getBytes(StandardCharsets.UTF_8));
@@ -1575,7 +1654,7 @@ jobs:
           }
           EOF
 
-      - name: Generate Built-In Fullscreen Media Activity
+      - name: Generate Built-In Media Activity, Local Server, Telegram Client, Service & RAAZSDK API
         run: |
           cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/ui/RaazMediaActivity.java
           package com.raaz.sdk.ui;
@@ -1609,8 +1688,8 @@ jobs:
               public static final String EXTRA_SOURCE = "raaz_media_source";
               public static final String EXTRA_TITLE = "raaz_media_title";
 
-              @Override protected void onCreate(Bundle savedInstanceState) { super.onCreate(savedInstanceState); renderIntent(getIntent()); }
-              @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); renderIntent(intent); }
+              @Override protected void onCreate(Bundle s) { super.onCreate(s); renderIntent(getIntent()); }
+              @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); renderIntent(i); }
 
               private void renderIntent(Intent intent) {
                   String type = intent.getStringExtra(EXTRA_TYPE);
@@ -1630,15 +1709,12 @@ jobs:
                   topBar.setGravity(Gravity.CENTER_VERTICAL);
 
                   TextView tvTitle = new TextView(this);
-                  tvTitle.setText(title);
-                  tvTitle.setTextColor(Color.WHITE);
-                  tvTitle.setTextSize(15);
+                  tvTitle.setText(title); tvTitle.setTextColor(Color.WHITE); tvTitle.setTextSize(15);
                   tvTitle.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
                   topBar.addView(tvTitle);
 
                   Button closeBtn = new Button(this);
-                  closeBtn.setText("Close");
-                  closeBtn.setTextColor(Color.WHITE);
+                  closeBtn.setText("Close"); closeBtn.setTextColor(Color.WHITE);
                   closeBtn.setBackgroundColor(Color.parseColor("#7C3AED"));
                   closeBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { finish(); } });
                   topBar.addView(closeBtn);
@@ -1649,14 +1725,12 @@ jobs:
                   root.addView(stage);
 
                   final ProgressBar loader = new ProgressBar(this);
-                  stage.addView(loader, new FrameLayout.LayoutParams(
-                          FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+                  stage.addView(loader, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
                   if ("image".equalsIgnoreCase(type)) {
                       final ImageView iv = new ImageView(this);
                       iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                      stage.addView(iv, new FrameLayout.LayoutParams(
-                              FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+                      stage.addView(iv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
                       new Thread(new Runnable() {
                           @Override public void run() {
                               final Bitmap bmp = loadBitmap(source);
@@ -1671,14 +1745,11 @@ jobs:
                       }).start();
                   } else {
                       final VideoView vv = new VideoView(this);
-                      stage.addView(vv, new FrameLayout.LayoutParams(
-                              FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+                      stage.addView(vv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
                       MediaController mc = new MediaController(this);
                       mc.setAnchorView(vv);
                       vv.setMediaController(mc);
-                      vv.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                          @Override public void onPrepared(MediaPlayer mp) { loader.setVisibility(View.GONE); vv.start(); }
-                      });
+                      vv.setOnPreparedListener(new MediaPlayer.OnPreparedListener() { @Override public void onPrepared(MediaPlayer mp) { loader.setVisibility(View.GONE); vv.start(); } });
                       vv.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                           @Override public boolean onError(MediaPlayer mp, int w, int e) {
                               loader.setVisibility(View.GONE);
@@ -1702,8 +1773,7 @@ jobs:
                           c.setConnectTimeout(10000);
                           InputStream is = c.getInputStream();
                           Bitmap b = BitmapFactory.decodeStream(is);
-                          is.close();
-                          c.disconnect();
+                          is.close(); c.disconnect();
                           return b;
                       }
                       File f = new File(source);
@@ -1714,8 +1784,6 @@ jobs:
           }
           EOF
 
-      - name: Generate Local Server (Dashboard + File Manager + Media + Compiler UI)
-        run: |
           cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/server/LocalServer.java
           package com.raaz.sdk.server;
 
@@ -1787,9 +1855,7 @@ jobs:
                                   final Socket client = serverSocket.accept();
                                   executor.execute(new Runnable() { @Override public void run() { handleClient(client); } });
                               }
-                          } catch (Exception e) {
-                              if (running) LogManager.log("SERVER", "Server error: " + e.getMessage());
-                          }
+                          } catch (Exception e) { if (running) LogManager.log("SERVER", "Server error: " + e.getMessage()); }
                       }
                   });
               }
@@ -1815,7 +1881,6 @@ jobs:
                           activityHistory.addLast(Math.min(100, 20 + (reqNum * 9) % 75));
                           if (activityHistory.size() > 24) activityHistory.removeFirst();
                       }
-
                       InputStream in = socket.getInputStream();
                       OutputStream out = socket.getOutputStream();
                       String requestLine = readHeaderLine(in);
@@ -1832,144 +1897,86 @@ jobs:
                       }
                       if ("OPTIONS".equals(method)) { sendText(out, "204 No Content", "text/plain", ""); socket.close(); return; }
 
-                      String path = rawTarget;
-                      String queryStr = "";
+                      String path = rawTarget, queryStr = "";
                       int qIdx = rawTarget.indexOf('?');
                       if (qIdx >= 0) { path = rawTarget.substring(0, qIdx); queryStr = rawTarget.substring(qIdx + 1); }
                       Map<String, String> query = parseQuery(queryStr);
 
-                      if ("/api/status".equals(path)) {
-                          sendText(out, "200 OK", "application/json; charset=utf-8", buildStatusJson().toString(2));
-                      } else if ("/api/config".equals(path)) {
-                          sendText(out, "200 OK", "application/json; charset=utf-8", buildConfigJson().toString(2));
-                      } else if ("/api/logs".equals(path)) {
-                          JSONObject obj = new JSONObject();
-                          obj.put("count", LogManager.getLogs(100).size());
-                          obj.put("logs", LogManager.getLogsAsJson(100));
-                          sendText(out, "200 OK", "application/json; charset=utf-8", obj.toString(2));
-                      } else if ("/api/files".equals(path)) {
-                          handleListFiles(out, query.get("dir"));
-                      } else if ("/api/download".equals(path)) {
-                          handleStreamFile(out, query.get("path"), headers.get("range"), "1".equals(query.get("dl")));
-                      } else if ("/api/upload".equals(path) && "POST".equals(method)) {
-                          handleUploadFile(in, out, query.get("dir"), query.get("name"), headers.get("content-length"));
-                      } else if ("/api/mkdir".equals(path) && "POST".equals(method)) {
-                          File created = new File(StorageManager.resolveSafeFile(context, query.get("dir")), StorageManager.sanitizeFileName(query.get("name")));
-                          sendText(out, "200 OK", "application/json", "{\"ok\":" + (created.exists() || created.mkdirs()) + "}");
+                      if ("/api/status".equals(path)) sendText(out, "200 OK", "application/json; charset=utf-8", buildStatusJson().toString(2));
+                      else if ("/api/config".equals(path)) sendText(out, "200 OK", "application/json; charset=utf-8", buildConfigJson().toString(2));
+                      else if ("/api/logs".equals(path)) {
+                          JSONObject o = new JSONObject(); o.put("count", LogManager.getLogs(100).size()); o.put("logs", LogManager.getLogsAsJson(100));
+                          sendText(out, "200 OK", "application/json; charset=utf-8", o.toString(2));
+                      } else if ("/api/files".equals(path)) handleListFiles(out, query.get("dir"));
+                      else if ("/api/download".equals(path)) handleStreamFile(out, query.get("path"), headers.get("range"), "1".equals(query.get("dl")));
+                      else if ("/api/upload".equals(path) && "POST".equals(method)) handleUploadFile(in, out, query.get("dir"), query.get("name"), headers.get("content-length"));
+                      else if ("/api/mkdir".equals(path) && "POST".equals(method)) {
+                          File c = new File(StorageManager.resolveSafeFile(context, query.get("dir")), StorageManager.sanitizeFileName(query.get("name")));
+                          sendText(out, "200 OK", "application/json", "{\"ok\":" + (c.exists() || c.mkdirs()) + "}");
                       } else if ("/api/delete".equals(path) && "POST".equals(method)) {
-                          File target = StorageManager.resolveSafeFile(context, query.get("path"));
-                          boolean ok = !target.equals(StorageManager.getRootDir(context)) && deleteRecursive(target);
-                          sendText(out, "200 OK", "application/json", "{\"ok\":" + ok + "}");
+                          File t = StorageManager.resolveSafeFile(context, query.get("path"));
+                          sendText(out, "200 OK", "application/json", "{\"ok\":" + (!t.equals(StorageManager.getRootDir(context)) && deleteRecursive(t)) + "}");
                       } else if ("/api/play".equals(path)) {
-                          File target = StorageManager.resolveSafeFile(context, query.get("path"));
-                          if (target.exists() && target.isFile()) {
-                              MediaManager.openLocalMediaFile(context, target);
-                              sendText(out, "200 OK", "application/json", "{\"ok\":true}");
-                          } else sendText(out, "404 Not Found", "application/json", "{\"error\":\"Not found\"}");
+                          File t = StorageManager.resolveSafeFile(context, query.get("path"));
+                          if (t.exists() && t.isFile()) { MediaManager.openLocalMediaFile(context, t); sendText(out, "200 OK", "application/json", "{\"ok\":true}"); }
+                          else sendText(out, "404 Not Found", "application/json", "{\"error\":\"Not found\"}");
                       } else if ("/api/compiler/status".equals(path)) {
-                          JSONObject j = new JSONObject();
-                          j.put("ready", ToolchainManager.isToolchainReady(context));
-                          j.put("downloading", ToolchainManager.IS_DOWNLOADING);
-                          j.put("report", ToolchainManager.getStatusReport(context));
+                          JSONObject j = new JSONObject(); j.put("ready", ToolchainManager.isToolchainReady(context)); j.put("report", ToolchainManager.getStatusReport(context));
                           sendText(out, "200 OK", "application/json; charset=utf-8", j.toString());
                       } else if ("/api/compiler/setup".equals(path) && "POST".equals(method)) {
                           String res = ToolchainManager.downloadAndInstallToolchain(context, query.get("url"));
-                          JSONObject j = new JSONObject();
-                          j.put("ready", ToolchainManager.isToolchainReady(context));
-                          j.put("message", res);
+                          JSONObject j = new JSONObject(); j.put("ready", ToolchainManager.isToolchainReady(context)); j.put("message", res);
                           sendText(out, "200 OK", "application/json; charset=utf-8", j.toString());
                       } else if ("/api/compiler/build".equals(path) && "POST".equals(method)) {
-                          String name = query.get("name");
-                          String pkg = query.get("pkg");
-                          if (name == null || name.trim().isEmpty()) name = "RaazDemoApp";
+                          String name = query.get("name"); if (name == null || name.trim().isEmpty()) name = "RaazDemoApp";
                           File proj = new File(StorageManager.getProjectsDir(context), StorageManager.sanitizeFileName(name));
-                          if (!new File(proj, "AndroidManifest.xml").exists()) {
-                              proj = ApkCompilerEngine.createTemplateProject(context, name, pkg);
-                          }
+                          if (!new File(proj, "AndroidManifest.xml").exists()) proj = ApkCompilerEngine.createTemplateProject(context, name, query.get("pkg"));
                           ApkCompilerEngine.CompileResult cr = ApkCompilerEngine.compileProject(context, proj);
-                          JSONObject j = new JSONObject();
-                          j.put("success", cr.success);
-                          j.put("log", cr.log);
+                          JSONObject j = new JSONObject(); j.put("success", cr.success); j.put("log", cr.log);
                           if (cr.success && cr.signedApk != null) {
-                              String rel = StorageManager.getRelativePath(context, cr.signedApk);
-                              j.put("apk_url", "/api/download?path=" + rel + "&dl=1");
+                              j.put("apk_url", "/api/download?path=" + StorageManager.getRelativePath(context, cr.signedApk) + "&dl=1");
                               UpdateManager.installApk(context, cr.signedApk);
                           }
                           sendText(out, "200 OK", "application/json; charset=utf-8", j.toString());
-                      } else if ("/files".equals(path)) {
-                          sendText(out, "200 OK", "text/html; charset=utf-8", buildFileManagerHtml());
-                      } else if ("/media".equals(path)) {
-                          sendText(out, "200 OK", "text/html; charset=utf-8", buildMediaGalleryHtml());
-                      } else if ("/compiler".equals(path)) {
-                          sendText(out, "200 OK", "text/html; charset=utf-8", buildCompilerHtml());
-                      } else {
-                          sendText(out, "200 OK", "text/html; charset=utf-8", buildDashboardHtml());
-                      }
-                  } catch (Exception e) {
-                      LogManager.log("SERVER", "Req error: " + e.getMessage());
-                  } finally {
-                      try { socket.close(); } catch (Exception ignored) {}
-                  }
+                      } else if ("/files".equals(path)) sendText(out, "200 OK", "text/html; charset=utf-8", buildFileManagerHtml());
+                      else if ("/media".equals(path)) sendText(out, "200 OK", "text/html; charset=utf-8", buildMediaGalleryHtml());
+                      else if ("/compiler".equals(path)) sendText(out, "200 OK", "text/html; charset=utf-8", buildCompilerHtml());
+                      else sendText(out, "200 OK", "text/html; charset=utf-8", buildDashboardHtml());
+                  } catch (Exception e) { LogManager.log("SERVER", "Req error: " + e.getMessage()); }
+                  finally { try { socket.close(); } catch (Exception ignored) {} }
               }
 
               private void handleListFiles(OutputStream out, String dirParam) throws Exception {
                   File dir = StorageManager.resolveSafeFile(context, dirParam);
-                  if (!dir.exists() || !dir.isDirectory()) {
-                      sendText(out, "404 Not Found", "application/json", "{\"error\":\"Not found\"}");
-                      return;
-                  }
+                  if (!dir.exists() || !dir.isDirectory()) { sendText(out, "404 Not Found", "application/json", "{\"error\":\"Not found\"}"); return; }
                   File[] list = dir.listFiles();
-                  if (list != null) {
-                      Arrays.sort(list, new Comparator<File>() {
-                          @Override public int compare(File a, File b) {
-                              if (a.isDirectory() != b.isDirectory()) return a.isDirectory() ? -1 : 1;
-                              return a.getName().compareToIgnoreCase(b.getName());
-                          }
-                      });
-                  }
+                  if (list != null) Arrays.sort(list, new Comparator<File>() { @Override public int compare(File a, File b) { return a.isDirectory() != b.isDirectory() ? (a.isDirectory() ? -1 : 1) : a.getName().compareToIgnoreCase(b.getName()); } });
                   JSONArray items = new JSONArray();
-                  if (list != null) {
-                      for (File f : list) {
-                          JSONObject o = new JSONObject();
-                          o.put("name", f.getName());
-                          o.put("path", StorageManager.getRelativePath(context, f));
-                          o.put("is_dir", f.isDirectory());
-                          o.put("size_str", f.isDirectory() ? "Folder" : StorageManager.formatSize(f.length()));
-                          o.put("mime", f.isDirectory() ? "dir" : StorageManager.getMimeType(f.getName()));
-                          items.put(o);
-                      }
+                  if (list != null) for (File f : list) {
+                      JSONObject o = new JSONObject();
+                      o.put("name", f.getName()); o.put("path", StorageManager.getRelativePath(context, f));
+                      o.put("is_dir", f.isDirectory()); o.put("size_str", f.isDirectory() ? "Folder" : StorageManager.formatSize(f.length()));
+                      o.put("mime", f.isDirectory() ? "dir" : StorageManager.getMimeType(f.getName()));
+                      items.put(o);
                   }
-                  JSONObject resp = new JSONObject();
-                  resp.put("dir", StorageManager.getRelativePath(context, dir));
-                  resp.put("items", items);
+                  JSONObject resp = new JSONObject(); resp.put("dir", StorageManager.getRelativePath(context, dir)); resp.put("items", items);
                   sendText(out, "200 OK", "application/json; charset=utf-8", resp.toString());
               }
 
               private void handleUploadFile(InputStream in, OutputStream out, String dirParam, String nameParam, String clHeader) throws Exception {
-                  long cl = 0;
-                  try { cl = Long.parseLong(clHeader != null ? clHeader : "0"); } catch (Exception ignored) {}
-                  File dir = StorageManager.resolveSafeFile(context, dirParam);
-                  if (!dir.exists()) dir.mkdirs();
+                  long cl = 0; try { cl = Long.parseLong(clHeader != null ? clHeader : "0"); } catch (Exception ignored) {}
+                  File dir = StorageManager.resolveSafeFile(context, dirParam); if (!dir.exists()) dir.mkdirs();
                   File target = new File(dir, StorageManager.sanitizeFileName(nameParam));
                   FileOutputStream fos = new FileOutputStream(target);
-                  byte[] buf = new byte[16384];
-                  long rem = cl;
-                  while (rem > 0) {
-                      int r = in.read(buf, 0, (int) Math.min(buf.length, rem));
-                      if (r == -1) break;
-                      fos.write(buf, 0, r);
-                      rem -= r;
-                  }
-                  fos.flush();
-                  fos.close();
-                  sendText(out, "200 OK", "application/json", "{\"ok\":true}");
+                  byte[] buf = new byte[16384]; long rem = cl;
+                  while (rem > 0) { int r = in.read(buf, 0, (int) Math.min(buf.length, rem)); if (r == -1) break; fos.write(buf, 0, r); rem -= r; }
+                  fos.close(); sendText(out, "200 OK", "application/json", "{\"ok\":true}");
               }
 
               private void handleStreamFile(OutputStream out, String pathParam, String rangeHeader, boolean dl) throws Exception {
                   File file = StorageManager.resolveSafeFile(context, pathParam);
                   if (!file.exists() || file.isDirectory()) { sendText(out, "404 Not Found", "text/plain", "Not found"); return; }
-                  long fileLen = file.length(), start = 0, end = fileLen - 1;
-                  boolean partial = false;
+                  long fileLen = file.length(), start = 0, end = fileLen - 1; boolean partial = false;
                   if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
                       String[] b = rangeHeader.substring(6).trim().split("-");
                       try {
@@ -1982,113 +1989,80 @@ jobs:
                   long chunkLen = (end - start) + 1;
                   StringBuilder hdr = new StringBuilder();
                   hdr.append(partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
-                  hdr.append("Content-Type: ").append(StorageManager.getMimeType(file.getName())).append("\r\n");
-                  hdr.append("Accept-Ranges: bytes\r\nContent-Length: ").append(chunkLen).append("\r\n");
+                  hdr.append("Content-Type: ").append(StorageManager.getMimeType(file.getName())).append("\r\nAccept-Ranges: bytes\r\nContent-Length: ").append(chunkLen).append("\r\n");
                   if (partial) hdr.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(fileLen).append("\r\n");
                   if (dl) hdr.append("Content-Disposition: attachment; filename=\"").append(file.getName()).append("\"\r\n");
                   hdr.append("Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
                   out.write(hdr.toString().getBytes(StandardCharsets.UTF_8));
                   RandomAccessFile raf = new RandomAccessFile(file, "r");
                   try {
-                      raf.seek(start);
-                      byte[] buf = new byte[16384];
-                      long rem = chunkLen;
-                      while (rem > 0) {
-                          int r = raf.read(buf, 0, (int) Math.min(buf.length, rem));
-                          if (r == -1) break;
-                          out.write(buf, 0, r);
-                          rem -= r;
-                      }
+                      raf.seek(start); byte[] buf = new byte[16384]; long rem = chunkLen;
+                      while (rem > 0) { int r = raf.read(buf, 0, (int) Math.min(buf.length, rem)); if (r == -1) break; out.write(buf, 0, r); rem -= r; }
                       out.flush();
                   } finally { raf.close(); }
               }
 
-              private boolean deleteRecursive(File f) {
-                  if (f.isDirectory()) { File[] kids = f.listFiles(); if (kids != null) for (File k : kids) deleteRecursive(k); }
-                  return f.delete();
-              }
+              private boolean deleteRecursive(File f) { if (f.isDirectory()) { File[] k = f.listFiles(); if (k != null) for (File c : k) deleteRecursive(c); } return f.delete(); }
 
               private String readHeaderLine(InputStream in) throws IOException {
-                  ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                  int prev = -1, curr;
+                  ByteArrayOutputStream baos = new ByteArrayOutputStream(); int prev = -1, curr;
                   while ((curr = in.read()) != -1) {
-                      if (curr == '\n') {
-                          byte[] b = baos.toByteArray();
-                          int len = b.length;
-                          if (len > 0 && b[len - 1] == '\r') len--;
-                          return new String(b, 0, len, StandardCharsets.UTF_8);
-                      }
-                      baos.write(curr);
-                      prev = curr;
+                      if (curr == '\n') { byte[] b = baos.toByteArray(); int len = b.length; if (len > 0 && b[len - 1] == '\r') len--; return new String(b, 0, len, StandardCharsets.UTF_8); }
+                      baos.write(curr); prev = curr;
                   }
                   return (baos.size() == 0 && prev == -1) ? null : new String(baos.toByteArray(), StandardCharsets.UTF_8);
               }
 
               private Map<String, String> parseQuery(String q) {
-                  Map<String, String> map = new HashMap<String, String>();
-                  if (q == null || q.isEmpty()) return map;
+                  Map<String, String> m = new HashMap<String, String>();
+                  if (q == null || q.isEmpty()) return m;
                   for (String p : q.split("&")) {
                       int eq = p.indexOf('=');
-                      try { if (eq > 0) map.put(URLDecoder.decode(p.substring(0, eq), "UTF-8"), URLDecoder.decode(p.substring(eq + 1), "UTF-8")); } catch (Exception ignored) {}
+                      try { if (eq > 0) m.put(URLDecoder.decode(p.substring(0, eq), "UTF-8"), URLDecoder.decode(p.substring(eq + 1), "UTF-8")); } catch (Exception ignored) {}
                   }
-                  return map;
+                  return m;
               }
 
               private void sendText(OutputStream out, String status, String ct, String body) throws IOException {
                   byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                   String h = "HTTP/1.1 " + status + "\r\nContent-Type: " + ct + "\r\nContent-Length: " + bytes.length
                           + "\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nConnection: close\r\n\r\n";
-                  out.write(h.getBytes(StandardCharsets.UTF_8));
-                  out.write(bytes);
-                  out.flush();
+                  out.write(h.getBytes(StandardCharsets.UTF_8)); out.write(bytes); out.flush();
               }
 
               private JSONObject buildStatusJson() throws Exception {
                   JSONObject j = new JSONObject();
-                  j.put("sdk", "RAAZ Always-On SDK");
-                  j.put("status", "Online");
-                  j.put("server", running ? "Running" : "Stopped");
-                  j.put("telegram", RAAZSDK.getTelegramStatus());
-                  j.put("bot_username", RAAZSDK.getBotUsername());
+                  j.put("sdk", "RAAZ Always-On SDK"); j.put("status", "Online"); j.put("server", running ? "Running" : "Stopped");
+                  j.put("telegram", RAAZSDK.getTelegramStatus()); j.put("bot_username", RAAZSDK.getBotUsername());
                   j.put("compiler_ready", ToolchainManager.isToolchainReady(context));
-                  j.put("local_ip", NetworkManager.getLocalIpAddress());
-                  j.put("port", port);
-                  j.put("uptime", RAAZSDK.getUptimeFormatted());
-                  j.put("clients", getClientCount());
-                  j.put("requests", totalRequests.get());
-                  j.put("version", "v" + RAAZSDK.VERSION);
-                  JSONArray act = new JSONArray();
-                  synchronized (activityHistory) { for (Integer v : activityHistory) act.put(v); }
+                  j.put("local_ip", NetworkManager.getLocalIpAddress()); j.put("port", port);
+                  j.put("uptime", RAAZSDK.getUptimeFormatted()); j.put("clients", getClientCount());
+                  j.put("requests", totalRequests.get()); j.put("version", "v" + RAAZSDK.VERSION);
+                  JSONArray act = new JSONArray(); synchronized (activityHistory) { for (Integer v : activityHistory) act.put(v); }
                   j.put("activity", act);
                   return j;
               }
 
               private JSONObject buildConfigJson() throws Exception {
-                  RaazConfig c = RaazConfig.load(context);
-                  JSONObject j = new JSONObject();
-                  j.put("port", c.serverPort);
-                  j.put("auto_start_on_boot", c.autoStartOnBoot);
-                  j.put("toolchain_url", c.toolchainZipUrl);
-                  j.put("supabase_sync", ConfigEngine.getLastSyncStatus());
+                  RaazConfig c = RaazConfig.load(context); JSONObject j = new JSONObject();
+                  j.put("port", c.serverPort); j.put("auto_start_on_boot", c.autoStartOnBoot);
+                  j.put("toolchain_url", c.toolchainZipUrl); j.put("supabase_sync", ConfigEngine.getLastSyncStatus());
                   j.put("remote_kv", new JSONObject(c.remoteKvJson != null ? c.remoteKvJson : "{}"));
                   return j;
               }
 
               private String navBar(String active) {
-                  return "<div class='nav'>"
-                          + "<a class='" + ("dash".equals(active) ? "active" : "") + "' href='/'>Dashboard</a>"
+                  return "<div class='nav'><a class='" + ("dash".equals(active) ? "active" : "") + "' href='/'>Dashboard</a>"
                           + "<a class='" + ("files".equals(active) ? "active" : "") + "' href='/files'>Files</a>"
                           + "<a class='" + ("media".equals(active) ? "active" : "") + "' href='/media'>Media</a>"
-                          + "<a class='" + ("comp".equals(active) ? "active" : "") + "' href='/compiler'>APK Build</a>"
-                          + "</div>";
+                          + "<a class='" + ("comp".equals(active) ? "active" : "") + "' href='/compiler'>APK Build</a></div>";
               }
 
               private String commonCss() {
                   return "body{margin:0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:linear-gradient(160deg,#090418,#1a0c38);color:#fff;min-height:100vh;padding:14px;box-sizing:border-box}"
                           + ".wrap{max-width:720px;margin:0 auto}.nav{display:flex;gap:6px;margin-bottom:14px}"
                           + ".nav a{flex:1;text-align:center;text-decoration:none;color:#fff;background:rgba(124,58,237,.3);border:1px solid rgba(168,85,247,.5);padding:9px 4px;border-radius:12px;font-weight:700;font-size:12px}"
-                          + ".nav a.active{background:linear-gradient(90deg,#7c3aed,#38bdf8)}"
-                          + ".card{background:rgba(28,18,58,.92);border:1px solid rgba(168,85,247,.4);border-radius:18px;padding:14px;margin-bottom:12px}"
+                          + ".nav a.active{background:linear-gradient(90deg,#7c3aed,#38bdf8)}.card{background:rgba(28,18,58,.92);border:1px solid rgba(168,85,247,.4);border-radius:18px;padding:14px;margin-bottom:12px}"
                           + "button,.btn{background:linear-gradient(90deg,#7c3aed,#6366f1);color:#fff;border:none;padding:9px 13px;border-radius:10px;font-weight:700;cursor:pointer;font-size:12px;text-decoration:none}"
                           + ".btn-g{background:#16a34a}.btn-r{background:#dc2626}.btn-c{background:#0284c7}"
                           + "input[type=text]{width:100%;box-sizing:border-box;background:#0d0822;color:#fff;border:1px solid #6366f1;padding:10px;border-radius:10px;margin-bottom:8px}"
@@ -2098,77 +2072,35 @@ jobs:
               private String buildDashboardHtml() {
                   String ip = NetworkManager.getLocalIpAddress();
                   return "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>RAAZ SDK</title><style>"
-                          + commonCss()
-                          + ".grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}.stat{background:rgba(17,24,58,.85);border:1px solid rgba(56,189,248,.35);border-radius:14px;padding:12px}.lbl{font-size:12px;color:#a5b4fc}.val{font-size:18px;font-weight:700}"
-                          + "</style></head><body><div class='wrap'>" + navBar("dash")
-                          + "<div class='card'><div style='font-size:20px;font-weight:800'>&#128081; RAAZ SDK Server v" + RAAZSDK.VERSION + "</div>"
-                          + "<div style='color:#4ade80;font-size:13px;margin-top:4px'>Online &bull; http://" + ip + ":" + port + "</div>"
-                          + "<div id='tg' style='color:#38bdf8;font-size:12px;margin-top:3px'>Telegram: Loading...</div></div>"
-                          + "<div class='grid'><div class='stat'><div class='lbl'>Uptime</div><div class='val' id='uptime'>--</div></div>"
-                          + "<div class='stat'><div class='lbl'>Port</div><div class='val'>" + port + "</div></div>"
-                          + "<div class='stat'><div class='lbl'>Clients</div><div class='val' id='clients'>1</div></div>"
-                          + "<div class='stat'><div class='lbl'>Compiler</div><div class='val' id='comp'>--</div></div></div>"
-                          + "<div class='card'><b>Live Logs</b><pre id='logs'>Loading...</pre></div></div><script>"
-                          + "async function poll(){try{const s=await(await fetch('/api/status')).json();"
-                          + "uptime.textContent=s.uptime;clients.textContent=s.clients;tg.textContent='Telegram: '+s.telegram;"
-                          + "comp.textContent=s.compiler_ready?'READY':'SETUP';"
-                          + "const l=await(await fetch('/api/logs')).json();logs.textContent=(l.logs||[]).slice(0,25).join('\\n');}catch(e){}}"
-                          + "poll();setInterval(poll,2000);</script></body></html>";
+                          + commonCss() + ".grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}.stat{background:rgba(17,24,58,.85);border:1px solid rgba(56,189,248,.35);border-radius:14px;padding:12px}.lbl{font-size:12px;color:#a5b4fc}.val{font-size:18px;font-weight:700}</style></head><body><div class='wrap'>"
+                          + navBar("dash") + "<div class='card'><div style='font-size:20px;font-weight:800'>&#128081; RAAZ SDK Server v" + RAAZSDK.VERSION + "</div><div style='color:#4ade80;font-size:13px;margin-top:4px'>Online &bull; http://" + ip + ":" + port + "</div><div id='tg' style='color:#38bdf8;font-size:12px;margin-top:3px'>Telegram: Loading...</div></div>"
+                          + "<div class='grid'><div class='stat'><div class='lbl'>Uptime</div><div class='val' id='uptime'>--</div></div><div class='stat'><div class='lbl'>Port</div><div class='val'>" + port + "</div></div><div class='stat'><div class='lbl'>Clients</div><div class='val' id='clients'>1</div></div><div class='stat'><div class='lbl'>Compiler</div><div class='val' id='comp'>--</div></div></div>"
+                          + "<div class='card'><b>Live Logs</b><pre id='logs'>Loading...</pre></div></div><script>async function poll(){try{const s=await(await fetch('/api/status')).json();uptime.textContent=s.uptime;clients.textContent=s.clients;tg.textContent='Telegram: '+s.telegram;comp.textContent=s.compiler_ready?'READY':'SETUP';const l=await(await fetch('/api/logs')).json();logs.textContent=(l.logs||[]).slice(0,25).join('\\n');}catch(e){}}poll();setInterval(poll,2000);</script></body></html>";
               }
 
               private String buildFileManagerHtml() {
                   return "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>RAAZ Files</title><style>"
-                          + commonCss()
-                          + ".bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border-bottom:1px solid rgba(255,255,255,.08)}.name{font-weight:600;word-break:break-all;cursor:pointer}.meta{font-size:11px;color:#a5b4fc}.acts{display:flex;gap:6px}"
-                          + "</style></head><body><div class='wrap'>" + navBar("files")
-                          + "<div class='card'><div class='bar'><button onclick='goUp()'>Up</button><input type='file' id='fpick' style='max-width:170px'>"
-                          + "<button class='btn-g' onclick='uploadFile()'>Upload</button><button class='btn-c' onclick='makeFolder()'>+ Folder</button></div>"
-                          + "<div id='cwd' style='margin-top:8px;font-family:monospace;color:#38bdf8;font-size:12px'>/</div><div id='st' style='color:#4ade80;font-size:12px'></div></div>"
-                          + "<div class='card' id='list'>Loading...</div></div><script>"
-                          + "let curDir='';async function loadDir(d){curDir=d||'';cwd.textContent='/'+curDir;"
-                          + "const r=await(await fetch('/api/files?dir='+encodeURIComponent(curDir))).json();"
-                          + "list.innerHTML=(r.items&&r.items.length)?r.items.map(it=>{const p=encodeURIComponent(it.path);"
-                          + "if(it.is_dir)return `<div class='row'><div class='name' onclick=\"loadDir('${it.path}')\">&#128193; ${it.name}<div class='meta'>Folder</div></div><button class='btn-r' onclick=\"delItem('${it.path}')\">Del</button></div>`;"
-                          + "return `<div class='row'><div><div class='name'>&#128196; ${it.name}</div><div class='meta'>${it.size_str}</div></div><div class='acts'><a class='btn btn-g' href='/api/download?path=${p}&dl=1'>DL</a><button class='btn-r' onclick=\"delItem('${it.path}')\">Del</button></div></div>`;}).join(''):'Empty folder';}"
-                          + "function goUp(){if(!curDir)return;const i=curDir.lastIndexOf('/');loadDir(i>=0?curDir.substring(0,i):'');}"
-                          + "async function uploadFile(){const f=fpick.files[0];if(!f)return;st.textContent='Uploading...';await fetch('/api/upload?dir='+encodeURIComponent(curDir)+'&name='+encodeURIComponent(f.name),{method:'POST',body:f});st.textContent='Done!';fpick.value='';loadDir(curDir);}"
-                          + "async function makeFolder(){const n=prompt('Folder name:');if(!n)return;await fetch('/api/mkdir?dir='+encodeURIComponent(curDir)+'&name='+encodeURIComponent(n),{method:'POST'});loadDir(curDir);}"
-                          + "async function delItem(p){if(!confirm('Delete?'))return;await fetch('/api/delete?path='+encodeURIComponent(p),{method:'POST'});loadDir(curDir);}loadDir('');</script></body></html>";
+                          + commonCss() + ".bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border-bottom:1px solid rgba(255,255,255,.08)}.name{font-weight:600;word-break:break-all;cursor:pointer}.meta{font-size:11px;color:#a5b4fc}.acts{display:flex;gap:6px}</style></head><body><div class='wrap'>"
+                          + navBar("files") + "<div class='card'><div class='bar'><button onclick='goUp()'>Up</button><input type='file' id='fpick' style='max-width:170px'><button class='btn-g' onclick='uploadFile()'>Upload</button><button class='btn-c' onclick='makeFolder()'>+ Folder</button></div><div id='cwd' style='margin-top:8px;font-family:monospace;color:#38bdf8;font-size:12px'>/</div><div id='st' style='color:#4ade80;font-size:12px'></div></div><div class='card' id='list'>Loading...</div></div><script>"
+                          + "let curDir='';async function loadDir(d){curDir=d||'';cwd.textContent='/'+curDir;const r=await(await fetch('/api/files?dir='+encodeURIComponent(curDir))).json();list.innerHTML=(r.items&&r.items.length)?r.items.map(it=>{const p=encodeURIComponent(it.path);if(it.is_dir)return `<div class='row'><div class='name' onclick=\"loadDir('${it.path}')\">&#128193; ${it.name}<div class='meta'>Folder</div></div><button class='btn-r' onclick=\"delItem('${it.path}')\">Del</button></div>`;return `<div class='row'><div><div class='name'>&#128196; ${it.name}</div><div class='meta'>${it.size_str}</div></div><div class='acts'><a class='btn btn-g' href='/api/download?path=${p}&dl=1'>DL</a><button class='btn-r' onclick=\"delItem('${it.path}')\">Del</button></div></div>`;}).join(''):'Empty folder';}"
+                          + "function goUp(){if(!curDir)return;const i=curDir.lastIndexOf('/');loadDir(i>=0?curDir.substring(0,i):'');}async function uploadFile(){const f=fpick.files[0];if(!f)return;st.textContent='Uploading...';await fetch('/api/upload?dir='+encodeURIComponent(curDir)+'&name='+encodeURIComponent(f.name),{method:'POST',body:f});st.textContent='Done!';fpick.value='';loadDir(curDir);}async function makeFolder(){const n=prompt('Folder name:');if(!n)return;await fetch('/api/mkdir?dir='+encodeURIComponent(curDir)+'&name='+encodeURIComponent(n),{method:'POST'});loadDir(curDir);}async function delItem(p){if(!confirm('Delete?'))return;await fetch('/api/delete?path='+encodeURIComponent(p),{method:'POST'});loadDir(curDir);}loadDir('');</script></body></html>";
               }
 
               private String buildMediaGalleryHtml() {
                   return "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>RAAZ Media</title><style>"
                           + commonCss() + "video,img{width:100%;max-height:360px;border-radius:12px;background:#000;object-fit:contain}.item{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.08)}</style></head><body><div class='wrap'>"
-                          + navBar("media") + "<div class='card'><div id='stage' style='color:#94a3b8'>Select media below</div></div>"
-                          + "<div class='card'><b>Saved Media</b><div id='mlist'>Loading...</div></div></div><script>"
-                          + "async function load(){const r=await(await fetch('/api/files?dir=media')).json();"
-                          + "mlist.innerHTML=(r.items&&r.items.length)?r.items.map(it=>`<div class='item'><span>${it.name}</span><div><button onclick=\"play('${it.path}','${it.mime}')\">Web</button> <button class='btn-g' onclick=\"fetch('/api/play?path='+encodeURIComponent('${it.path}'))\">Phone</button></div></div>`).join(''):'No media yet.';}"
-                          + "function play(p,m){const u='/api/download?path='+encodeURIComponent(p);stage.innerHTML=m.startsWith('video/')?`<video controls autoplay src='${u}'></video>`:`<img src='${u}'/>`;}load();</script></body></html>";
+                          + navBar("media") + "<div class='card'><div id='stage' style='color:#94a3b8'>Select media below</div></div><div class='card'><b>Saved Media</b><div id='mlist'>Loading...</div></div></div><script>async function load(){const r=await(await fetch('/api/files?dir=media')).json();mlist.innerHTML=(r.items&&r.items.length)?r.items.map(it=>`<div class='item'><span>${it.name}</span><div><button onclick=\"play('${it.path}','${it.mime}')\">Web</button> <button class='btn-g' onclick=\"fetch('/api/play?path='+encodeURIComponent('${it.path}'))\">Phone</button></div></div>`).join(''):'No media yet.';}function play(p,m){const u='/api/download?path='+encodeURIComponent(p);stage.innerHTML=m.startsWith('video/')?`<video controls autoplay src='${u}'></video>`:`<img src='${u}'/>`;}load();</script></body></html>";
               }
 
               private String buildCompilerHtml() {
-                  return "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>RAAZ On-Device APK Compiler</title><style>"
-                          + commonCss() + "</style></head><body><div class='wrap'>" + navBar("comp")
-                          + "<div class='card'><b>On-Device APK Compiler (aapt2 + ecj + d8 + apksigner)</b>"
-                          + "<pre id='status'>Checking toolchain...</pre>"
-                          + "<button class='btn-c' onclick='setupToolchain()'>Download / Setup Toolchain</button></div>"
-                          + "<div class='card'><b>Compile New / Existing Project APK</b>"
-                          + "<input type='text' id='appName' placeholder='App Name (e.g. MyCoolApp)' value='RaazDemoApp'>"
-                          + "<input type='text' id='pkgName' placeholder='Package Name (e.g. com.raaz.demo)' value='com.raaz.demoapp'>"
-                          + "<button class='btn-g' onclick='buildApk()'>Compile Signed APK on Phone</button>"
-                          + "<pre id='out' style='margin-top:10px'>Output will appear here...</pre><div id='dl'></div></div></div><script>"
-                          + "async function check(){const r=await(await fetch('/api/compiler/status')).json();status.textContent=r.report;}"
-                          + "async function setupToolchain(){out.textContent='Downloading toolchain from GitHub Release (~40MB)...';const r=await(await fetch('/api/compiler/setup',{method:'POST'})).json();out.textContent=r.message;check();}"
-                          + "async function buildApk(){out.textContent='Compiling APK on device (aapt2 -> ecj -> d8 -> apksigner)...';dl.innerHTML='';"
-                          + "const r=await(await fetch('/api/compiler/build?name='+encodeURIComponent(appName.value)+'&pkg='+encodeURIComponent(pkgName.value),{method:'POST'})).json();"
-                          + "out.textContent=r.log;if(r.apk_url)dl.innerHTML=`<a class='btn btn-g' href='${r.apk_url}'>Download Signed APK</a>`;}"
-                          + "check();</script></body></html>";
+                  return "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>RAAZ Compiler</title><style>" + commonCss() + "</style></head><body><div class='wrap'>"
+                          + navBar("comp") + "<div class='card'><b>On-Device APK Compiler v" + RAAZSDK.VERSION + "</b><pre id='status'>Checking...</pre><button class='btn-c' onclick='setupToolchain()'>Download / Setup Toolchain</button></div>"
+                          + "<div class='card'><b>Compile Signed APK</b><input type='text' id='appName' value='RaazDemoApp'><input type='text' id='pkgName' value='com.raaz.demoapp'><button class='btn-g' onclick='buildApk()'>Compile Signed APK</button><pre id='out' style='margin-top:10px'>Ready...</pre><div id='dl'></div></div></div><script>"
+                          + "async function check(){const r=await(await fetch('/api/compiler/status')).json();status.textContent=r.report;}async function setupToolchain(){out.textContent='Downloading API-34 toolchain...';const r=await(await fetch('/api/compiler/setup',{method:'POST'})).json();out.textContent=r.message;check();}async function buildApk(){out.textContent='Compiling...';dl.innerHTML='';const r=await(await fetch('/api/compiler/build?name='+encodeURIComponent(appName.value)+'&pkg='+encodeURIComponent(pkgName.value),{method:'POST'})).json();out.textContent=r.log;if(r.apk_url)dl.innerHTML=`<a class='btn btn-g' href='${r.apk_url}'>Download Signed APK</a>`;}check();</script></body></html>";
               }
           }
           EOF
 
-      - name: Generate Upgraded Telegram Bot Client (Working Inline Menus + On-Device APK Compiler + Media + Update)
-        run: |
           cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/telegram/TelegramClient.java
           package com.raaz.sdk.telegram;
 
@@ -2211,16 +2143,13 @@ jobs:
               private ExecutorService workerPool;
               private long lastUpdateId = 0;
 
-              public TelegramClient(Context context) {
-                  this.context = context.getApplicationContext();
-              }
+              public TelegramClient(Context context) { this.context = context.getApplicationContext(); }
 
               public void start() {
                   RaazConfig config = RaazConfig.load(context);
                   if (config.telegramBotToken == null || config.telegramBotToken.isEmpty()) { STATUS = "No Token"; return; }
                   if (running) return;
-                  running = true;
-                  STATUS = "Connecting...";
+                  running = true; STATUS = "Connecting...";
                   workerPool = Executors.newCachedThreadPool();
                   pollingThread = new Thread(new Runnable() { @Override public void run() { pollLoop(); } }, "RaazTelegramBot");
                   pollingThread.setDaemon(true);
@@ -2228,8 +2157,7 @@ jobs:
               }
 
               public void stop() {
-                  running = false;
-                  STATUS = "Stopped";
+                  running = false; STATUS = "Stopped";
                   if (pollingThread != null) pollingThread.interrupt();
                   if (workerPool != null) workerPool.shutdownNow();
               }
@@ -2242,8 +2170,7 @@ jobs:
                       try {
                           String allowed = URLEncoder.encode("[\"message\",\"callback_query\"]", "UTF-8");
                           String apiUrl = "https://api.telegram.org/bot" + config.telegramBotToken
-                                  + "/getUpdates?timeout=25&offset=" + (lastUpdateId + 1)
-                                  + "&allowed_updates=" + allowed;
+                                  + "/getUpdates?timeout=25&offset=" + (lastUpdateId + 1) + "&allowed_updates=" + allowed;
                           String resp = httpGet(apiUrl);
                           if (resp != null) {
                               JSONObject root = new JSONObject(resp);
@@ -2261,9 +2188,7 @@ jobs:
                                   }
                               }
                           }
-                      } catch (Exception e) {
-                          if (running) { STATUS = "Reconnecting..."; sleepQuietly(4000); }
-                      }
+                      } catch (Exception e) { if (running) { STATUS = "Reconnecting..."; sleepQuietly(4000); } }
                   }
               }
 
@@ -2276,7 +2201,6 @@ jobs:
                           if (root.optBoolean("ok") && root.has("result")) {
                               BOT_USERNAME = root.getJSONObject("result").optString("username", "");
                               STATUS = "Connected (@" + BOT_USERNAME + ")";
-                              LogManager.log("TELEGRAM", "Connected as @" + BOT_USERNAME);
                           }
                       }
                   } catch (Exception ignored) {}
@@ -2286,201 +2210,128 @@ jobs:
                   try {
                       if (upd.has("callback_query")) {
                           JSONObject cb = upd.getJSONObject("callback_query");
-                          String cbId = cb.optString("id", "");
-                          String data = cb.optString("data", "");
+                          String cbId = cb.optString("id", ""), data = cb.optString("data", "");
                           JSONObject msgObj = cb.optJSONObject("message");
                           String chatId = (msgObj != null && msgObj.has("chat"))
                                   ? String.valueOf(msgObj.getJSONObject("chat").getLong("id"))
                                   : String.valueOf(cb.getJSONObject("from").getLong("id"));
                           long messageId = msgObj != null ? msgObj.optLong("message_id", 0) : 0;
-
                           answerCallback(config.telegramBotToken, cbId, "OK");
                           if (!SecurityEngine.isAuthorizedTelegramUser(config, chatId)) return;
                           handleAction(config, chatId, messageId, data);
                           return;
                       }
-
                       if (upd.has("message")) {
                           JSONObject msg = upd.getJSONObject("message");
                           String chatId = String.valueOf(msg.getJSONObject("chat").getLong("id"));
-                          if (!SecurityEngine.isAuthorizedTelegramUser(config, chatId)) {
-                              sendMessage(config.telegramBotToken, chatId, "Unauthorized user.", null);
-                              return;
-                          }
+                          if (!SecurityEngine.isAuthorizedTelegramUser(config, chatId)) { sendMessage(config.telegramBotToken, chatId, "Unauthorized.", null); return; }
                           if (msg.has("video")) {
-                              JSONObject vid = msg.getJSONObject("video");
-                              handleTelegramMediaUpload(config, chatId, vid.getString("file_id"),
-                                      vid.optString("file_name", "tg_video_" + System.currentTimeMillis() + ".mp4"), "video");
+                              JSONObject v = msg.getJSONObject("video");
+                              handleTelegramMediaUpload(config, chatId, v.getString("file_id"), v.optString("file_name", "tg_" + System.currentTimeMillis() + ".mp4"), "video");
                               return;
                           }
                           if (msg.has("photo")) {
-                              JSONArray photos = msg.getJSONArray("photo");
-                              if (photos.length() > 0) {
-                                  handleTelegramMediaUpload(config, chatId, photos.getJSONObject(photos.length() - 1).getString("file_id"),
-                                          "tg_photo_" + System.currentTimeMillis() + ".jpg", "image");
-                                  return;
-                              }
+                              JSONArray p = msg.getJSONArray("photo");
+                              if (p.length() > 0) { handleTelegramMediaUpload(config, chatId, p.getJSONObject(p.length() - 1).getString("file_id"), "tg_" + System.currentTimeMillis() + ".jpg", "image"); return; }
                           }
                           if (msg.has("document")) {
-                              JSONObject doc = msg.getJSONObject("document");
-                              handleTelegramDocumentUpload(config, chatId, doc.getString("file_id"),
-                                      doc.optString("file_name", "tg_doc_" + System.currentTimeMillis()));
+                              JSONObject d = msg.getJSONObject("document");
+                              handleTelegramDocumentUpload(config, chatId, d.getString("file_id"), d.optString("file_name", "doc_" + System.currentTimeMillis()));
                               return;
                           }
                           String text = msg.optString("text", "").trim();
                           if (!text.isEmpty()) handleTextCommand(config, chatId, text);
                       }
-                  } catch (Exception e) {
-                      LogManager.log("TELEGRAM", "Update error: " + e.getMessage());
-                  }
+                  } catch (Exception e) { LogManager.log("TELEGRAM", "Update error: " + e.getMessage()); }
               }
 
               private void handleTextCommand(RaazConfig config, String chatId, String text) {
                   String[] parts = text.split("\\s+", 3);
                   String cmd = parts[0].toLowerCase();
-
-                  if (cmd.equals("/start") || cmd.equals("/menu")) {
-                      handleAction(config, chatId, 0, "menu_main");
-                  } else if (cmd.equals("/server")) {
-                      handleAction(config, chatId, 0, "menu_server");
-                  } else if (cmd.equals("/compiler")) {
-                      handleAction(config, chatId, 0, "menu_compiler");
-                  } else if (cmd.equals("/setup_compiler")) {
-                      String url = parts.length >= 2 ? parts[1].trim() : "";
-                      sendMessage(config.telegramBotToken, chatId, "Downloading on-device compiler toolchain (ecj + d8 + apksigner + android.jar)...", null);
-                      String res = ToolchainManager.downloadAndInstallToolchain(context, url);
-                      sendMessage(config.telegramBotToken, chatId, res, buildCompilerMenu());
+                  if (cmd.equals("/start") || cmd.equals("/menu")) handleAction(config, chatId, 0, "menu_main");
+                  else if (cmd.equals("/server")) handleAction(config, chatId, 0, "menu_server");
+                  else if (cmd.equals("/compiler")) handleAction(config, chatId, 0, "menu_compiler");
+                  else if (cmd.equals("/setup_compiler")) {
+                      sendMessage(config.telegramBotToken, chatId, "Downloading API-34 compiler toolchain v" + ToolchainManager.REQUIRED_VERSION + "...", null);
+                      sendMessage(config.telegramBotToken, chatId, ToolchainManager.downloadAndInstallToolchain(context, parts.length >= 2 ? parts[1].trim() : ""), buildCompilerMenu());
                   } else if (cmd.equals("/compile")) {
                       String appName = parts.length >= 2 ? parts[1].trim() : "RaazDemoApp";
                       String pkgName = parts.length >= 3 ? parts[2].trim() : "com.raaz." + appName.toLowerCase().replaceAll("[^a-z0-9]", "");
                       runOnDeviceCompile(config, chatId, appName, pkgName);
                   } else if (cmd.equals("/video")) {
-                      if (parts.length < 2) sendMessage(config.telegramBotToken, chatId, "Usage: /video https://.../video.mp4 (or send video directly)", buildMediaMenu());
-                      else {
-                          MediaManager.openMedia(context, "video", parts[1].trim(), "Remote Video", "");
-                          sendMessage(config.telegramBotToken, chatId, "Playing Video URL on device:\n" + parts[1].trim(), buildMediaMenu());
-                      }
+                      if (parts.length < 2) sendMessage(config.telegramBotToken, chatId, "Usage: /video https://.../video.mp4", buildMediaMenu());
+                      else { MediaManager.openMedia(context, "video", parts[1].trim(), "Remote Video", ""); sendMessage(config.telegramBotToken, chatId, "Playing Video URL!", buildMediaMenu()); }
                   } else if (cmd.equals("/image")) {
-                      if (parts.length < 2) sendMessage(config.telegramBotToken, chatId, "Usage: /image https://.../pic.jpg (or send photo directly)", buildMediaMenu());
-                      else {
-                          MediaManager.openMedia(context, "image", parts[1].trim(), "Remote Image", "");
-                          sendMessage(config.telegramBotToken, chatId, "Showing Image URL on device:\n" + parts[1].trim(), buildMediaMenu());
-                      }
+                      if (parts.length < 2) sendMessage(config.telegramBotToken, chatId, "Usage: /image https://.../pic.jpg", buildMediaMenu());
+                      else { MediaManager.openMedia(context, "image", parts[1].trim(), "Remote Image", ""); sendMessage(config.telegramBotToken, chatId, "Showing Image URL!", buildMediaMenu()); }
                   } else if (cmd.equals("/update")) {
                       if (parts.length < 2) handleAction(config, chatId, 0, "menu_update");
-                      else {
-                          sendMessage(config.telegramBotToken, chatId, "Downloading APK...", null);
-                          sendMessage(config.telegramBotToken, chatId, UpdateManager.downloadAndInstallApk(context, parts[1].trim(), "update_" + System.currentTimeMillis() + ".apk"), buildUpdateMenu());
-                      }
+                      else sendMessage(config.telegramBotToken, chatId, UpdateManager.downloadAndInstallApk(context, parts[1].trim(), "update_" + System.currentTimeMillis() + ".apk"), buildUpdateMenu());
                   } else if (cmd.equals("/setport") && parts.length >= 2) {
-                      try {
-                          int p = Integer.parseInt(parts[1].trim());
-                          if (p > 1024 && p < 65535) {
-                              config.serverPort = p;
-                              config.save(context);
-                              sendMessage(config.telegramBotToken, chatId, "Port changed to " + p + ". Restarting...", null);
-                              RAAZSDK.restart(context);
-                          }
-                      } catch (Exception ignored) {}
+                      try { int p = Integer.parseInt(parts[1].trim()); if (p > 1024 && p < 65535) { config.serverPort = p; config.save(context); RAAZSDK.restart(context); sendMessage(config.telegramBotToken, chatId, "Port -> " + p, null); } } catch (Exception ignored) {}
                   } else if (cmd.equals("/setkv") && parts.length >= 3) {
-                      config.setKv(parts[1].trim(), parts[2].trim());
-                      config.save(context);
-                      sendMessage(config.telegramBotToken, chatId, "Saved KV: " + parts[1] + " = " + parts[2], buildConfigMenu());
-                  } else if (cmd.equals("/build")) {
-                      sendMessage(config.telegramBotToken, chatId, ConfigEngine.triggerGitHubCloudBuild(context), buildUpdateMenu());
-                  } else if (cmd.equals("/ping")) {
-                      sendMessage(config.telegramBotToken, chatId, "Pong! RAAZ SDK v" + RAAZSDK.VERSION + " | Uptime: " + RAAZSDK.getUptimeFormatted(), null);
-                  } else {
-                      handleAction(config, chatId, 0, "menu_help");
-                  }
+                      config.setKv(parts[1].trim(), parts[2].trim()); config.save(context);
+                      sendMessage(config.telegramBotToken, chatId, "Saved KV: " + parts[1] + "=" + parts[2], buildConfigMenu());
+                  } else if (cmd.equals("/build")) sendMessage(config.telegramBotToken, chatId, ConfigEngine.triggerGitHubCloudBuild(context), buildUpdateMenu());
+                  else if (cmd.equals("/ping")) sendMessage(config.telegramBotToken, chatId, "Pong! RAAZ SDK v" + RAAZSDK.VERSION + " | Uptime: " + RAAZSDK.getUptimeFormatted(), null);
+                  else handleAction(config, chatId, 0, "menu_help");
               }
 
               private void runOnDeviceCompile(RaazConfig config, String chatId, String appName, String pkgName) {
                   if (!ToolchainManager.isToolchainReady(context)) {
-                      sendMessage(config.telegramBotToken, chatId, "Toolchain not installed yet! Auto-downloading first...", null);
+                      sendMessage(config.telegramBotToken, chatId, "Auto-downloading API-34 toolchain v" + ToolchainManager.REQUIRED_VERSION + "...", null);
                       String setupRes = ToolchainManager.downloadAndInstallToolchain(context, "");
-                      if (!ToolchainManager.isToolchainReady(context)) {
-                          sendMessage(config.telegramBotToken, chatId, setupRes, buildCompilerMenu());
-                          return;
-                      }
+                      if (!ToolchainManager.isToolchainReady(context)) { sendMessage(config.telegramBotToken, chatId, setupRes, buildCompilerMenu()); return; }
                   }
-                  sendMessage(config.telegramBotToken, chatId, "Compiling '" + appName + "' (" + pkgName + ") on Android...\nPipeline: aapt2 -> ecj -> d8 -> apksigner", null);
+                  sendMessage(config.telegramBotToken, chatId, "Compiling '" + appName + "' (" + pkgName + ") on Android...", null);
                   try {
                       File proj = new File(StorageManager.getProjectsDir(context), StorageManager.sanitizeFileName(appName));
-                      if (!new File(proj, "AndroidManifest.xml").exists()) {
-                          proj = ApkCompilerEngine.createTemplateProject(context, appName, pkgName);
-                      }
+                      if (!new File(proj, "AndroidManifest.xml").exists()) proj = ApkCompilerEngine.createTemplateProject(context, appName, pkgName);
                       ApkCompilerEngine.CompileResult cr = ApkCompilerEngine.compileProject(context, proj);
                       if (cr.success && cr.signedApk != null) {
-                          String rel = StorageManager.getRelativePath(context, cr.signedApk);
-                          String lanUrl = RAAZSDK.getLocalUrl() + "/api/download?path=" + urlEncodeSafe(rel) + "&dl=1";
+                          String lanUrl = RAAZSDK.getLocalUrl() + "/api/download?path=" + urlEncodeSafe(StorageManager.getRelativePath(context, cr.signedApk)) + "&dl=1";
                           UpdateManager.installApk(context, cr.signedApk);
-                          sendMessage(config.telegramBotToken, chatId, cr.log + "\n\nLAN APK: " + lanUrl + "\nPhone installer triggered!", buildCompilerMenu());
-                          sendDocument(config.telegramBotToken, chatId, cr.signedApk, "Compiled by RAAZ SDK On-Device Compiler");
-                      } else {
-                          sendMessage(config.telegramBotToken, chatId, cr.log, buildCompilerMenu());
-                      }
-                  } catch (Exception e) {
-                      sendMessage(config.telegramBotToken, chatId, "Compile error: " + e.getMessage(), buildCompilerMenu());
-                  }
+                          sendMessage(config.telegramBotToken, chatId, cr.log + "\n\nLAN APK: " + lanUrl, buildCompilerMenu());
+                          sendDocument(config.telegramBotToken, chatId, cr.signedApk, "Built on Android via RAAZ SDK v" + RAAZSDK.VERSION);
+                      } else sendMessage(config.telegramBotToken, chatId, cr.log, buildCompilerMenu());
+                  } catch (Exception e) { sendMessage(config.telegramBotToken, chatId, "Compile error: " + e.getMessage(), buildCompilerMenu()); }
               }
 
               private void handleAction(RaazConfig config, String chatId, long msgId, String action) {
                   String url = RAAZSDK.getLocalUrl();
                   if ("menu_main".equals(action)) {
-                      String text = "RAAZ Always-On SDK v" + RAAZSDK.VERSION + "\n\n"
-                              + "Status: " + (RAAZSDK.isRunning() ? "Online" : "Offline") + "\n"
-                              + "Server: " + url + "\n"
-                              + "Files: " + url + "/files\n"
-                              + "APK Compiler: " + (ToolchainManager.isToolchainReady(context) ? "READY" : "Tap APK Compiler to Setup") + "\n\n"
-                              + "Choose a panel:";
-                      sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildMainMenu());
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, "RAAZ Always-On SDK v" + RAAZSDK.VERSION + "\nServer: " + url + "\nCompiler: " + (ToolchainManager.isToolchainReady(context) ? "READY (API 34)" : "Tap APK Compiler -> Setup"), buildMainMenu());
                   } else if ("menu_server".equals(action)) {
-                      String text = "Server Control Panel\n\n"
-                              + "Dashboard: " + url + "\nFiles: " + url + "/files\nMedia: " + url + "/media\nCompiler: " + url + "/compiler\n"
-                              + "Uptime: " + RAAZSDK.getUptimeFormatted() + " | Clients: " + RAAZSDK.getConnectedClientsCount();
-                      sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildServerMenu());
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, "Server Panel\nDashboard: " + url + "\nFiles: " + url + "/files\nMedia: " + url + "/media\nCompiler: " + url + "/compiler", buildServerMenu());
                   } else if ("srv_status".equals(action)) {
-                      String text = "Live Status\nState: " + (RAAZSDK.isRunning() ? "Running" : "Stopped")
-                              + "\nIP: " + NetworkManager.getLocalIpAddress() + ":" + config.serverPort
-                              + "\nUptime: " + RAAZSDK.getUptimeFormatted()
-                              + "\nRequests: " + RAAZSDK.getTotalRequestsCount()
-                              + "\nDevice: " + Build.MANUFACTURER + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ")";
-                      sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildServerMenu());
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, "Live Status\nIP: " + NetworkManager.getLocalIpAddress() + ":" + config.serverPort + "\nUptime: " + RAAZSDK.getUptimeFormatted() + "\nDevice: " + Build.MANUFACTURER + " " + Build.MODEL, buildServerMenu());
                   } else if ("srv_logs".equals(action)) {
-                      String logs = LogManager.getLogsAsText(15);
-                      if (logs.length() > 3400) logs = logs.substring(0, 3400);
+                      String logs = LogManager.getLogsAsText(15); if (logs.length() > 3400) logs = logs.substring(0, 3400);
                       sendOrEdit(config.telegramBotToken, chatId, msgId, "Live Logs:\n\n" + logs, buildServerMenu());
                   } else if ("srv_restart".equals(action)) {
                       sendOrEdit(config.telegramBotToken, chatId, msgId, "Restarting RAAZ Server...", buildServerMenu());
                       new Thread(new Runnable() { @Override public void run() { sleepQuietly(600); RAAZSDK.restart(context); } }).start();
                   } else if ("menu_compiler".equals(action)) {
-                      String text = ToolchainManager.getStatusReport(context)
-                              + "\n\nWeb Compiler: " + url + "/compiler\nQuick Build Command:\n/compile MyApp com.raaz.myapp";
-                      sendOrEdit(config.telegramBotToken, chatId, msgId, text, buildCompilerMenu());
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, ToolchainManager.getStatusReport(context) + "\n\nBuild Command:\n/compile MyApp com.raaz.myapp", buildCompilerMenu());
                   } else if ("comp_setup".equals(action)) {
-                      sendOrEdit(config.telegramBotToken, chatId, msgId, "Downloading toolchain (ecj + d8 + apksigner + android.jar)... please wait ~20-40s", buildCompilerMenu());
-                      String res = ToolchainManager.downloadAndInstallToolchain(context, "");
-                      sendMessage(config.telegramBotToken, chatId, res, buildCompilerMenu());
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, "Downloading API-34 toolchain v" + ToolchainManager.REQUIRED_VERSION + "...", buildCompilerMenu());
+                      sendMessage(config.telegramBotToken, chatId, ToolchainManager.downloadAndInstallToolchain(context, ""), buildCompilerMenu());
                   } else if ("comp_quick".equals(action)) {
                       runOnDeviceCompile(config, chatId, "RaazSampleApp", "com.raaz.sampleapp");
                   } else if ("menu_files".equals(action)) {
-                      sendOrEdit(config.telegramBotToken, chatId, msgId, "LAN File Manager:\n" + url + "/files\n\nBrowse, upload, download, edit projects/ or stream videos on LAN.", buildFilesMenu());
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, "LAN File Manager:\n" + url + "/files", buildFilesMenu());
                   } else if ("files_list".equals(action)) {
                       sendOrEdit(config.telegramBotToken, chatId, msgId, "Storage:\n" + buildFolderSummary(StorageManager.getRootDir(context)), buildFilesMenu());
                   } else if ("files_projects".equals(action)) {
-                      sendOrEdit(config.telegramBotToken, chatId, msgId, "Compiler Projects:\n" + buildFolderSummary(StorageManager.getProjectsDir(context)), buildFilesMenu());
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, "Projects:\n" + buildFolderSummary(StorageManager.getProjectsDir(context)), buildFilesMenu());
                   } else if ("menu_media".equals(action)) {
-                      sendOrEdit(config.telegramBotToken, chatId, msgId, "Media Control\n• Direct Video/Photo bhejo chat me\n• /video <url>\n• /image <url>\n• LAN Player: " + url + "/media", buildMediaMenu());
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, "Send Video/Photo directly or use /video <url> | /image <url>\nLAN: " + url + "/media", buildMediaMenu());
                   } else if ("media_latest".equals(action)) {
                       if (MediaManager.LAST_MEDIA_SOURCE.isEmpty()) sendOrEdit(config.telegramBotToken, chatId, msgId, "No media yet.", buildMediaMenu());
-                      else {
-                          MediaManager.openMedia(context, MediaManager.LAST_MEDIA_TYPE, MediaManager.LAST_MEDIA_SOURCE, MediaManager.LAST_MEDIA_TITLE, MediaManager.LAST_MEDIA_LAN_PATH);
-                          sendOrEdit(config.telegramBotToken, chatId, msgId, "Launched: " + MediaManager.LAST_MEDIA_TITLE, buildMediaMenu());
-                      }
+                      else { MediaManager.openMedia(context, MediaManager.LAST_MEDIA_TYPE, MediaManager.LAST_MEDIA_SOURCE, MediaManager.LAST_MEDIA_TITLE, MediaManager.LAST_MEDIA_LAN_PATH); sendOrEdit(config.telegramBotToken, chatId, msgId, "Opened: " + MediaManager.LAST_MEDIA_TITLE, buildMediaMenu()); }
                   } else if ("menu_update".equals(action)) {
-                      File latest = UpdateManager.getLatestLocalApk(context);
-                      sendOrEdit(config.telegramBotToken, chatId, msgId, "In-App Update\nLatest APK: " + (latest != null ? latest.getName() : "None") + "\nSend any .apk here or /update <url>", buildUpdateMenu());
+                      File l = UpdateManager.getLatestLocalApk(context);
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, "In-App Update\nLatest: " + (l != null ? l.getName() : "None") + "\nSend .apk here or /update <url>", buildUpdateMenu());
                   } else if ("upd_install".equals(action)) {
                       sendOrEdit(config.telegramBotToken, chatId, msgId, UpdateManager.installApk(context, UpdateManager.getLatestLocalApk(context)), buildUpdateMenu());
                   } else if ("upd_build".equals(action)) {
@@ -2488,40 +2339,29 @@ jobs:
                   } else if ("menu_config".equals(action)) {
                       sendOrEdit(config.telegramBotToken, chatId, msgId, "Config\nPort: " + config.serverPort + "\nAuto-Boot: " + config.autoStartOnBoot + "\nKV: " + config.remoteKvJson, buildConfigMenu());
                   } else if ("cfg_boot".equals(action)) {
-                      config.autoStartOnBoot = !config.autoStartOnBoot;
-                      config.save(context);
-                      handleAction(config, chatId, msgId, "menu_config");
+                      config.autoStartOnBoot = !config.autoStartOnBoot; config.save(context); handleAction(config, chatId, msgId, "menu_config");
                   } else {
-                      String help = "RAAZ SDK v" + RAAZSDK.VERSION + " Commands:\n"
-                              + "/start - Main Panel\n/server - Server Controls\n/compiler - On-Device APK Compiler\n"
-                              + "/setup_compiler - Download aapt2+ecj+d8+apksigner\n/compile <Name> <pkg> - Build Signed APK on Phone\n"
-                              + "/video <url> | /image <url>\n/update <apk_url> | Direct .apk upload\n/setport <port> | /setkv <k> <v>";
-                      sendOrEdit(config.telegramBotToken, chatId, msgId, help, buildMainMenu());
+                      sendOrEdit(config.telegramBotToken, chatId, msgId, "Commands: /start /server /compiler /setup_compiler /compile /video /image /update /setport /setkv", buildMainMenu());
                   }
               }
 
               private void handleTelegramMediaUpload(RaazConfig config, String chatId, String fileId, String fileName, String type) {
-                  sendMessage(config.telegramBotToken, chatId, "Downloading " + type + "...", null);
                   File out = downloadTelegramFile(config.telegramBotToken, fileId, StorageManager.getMediaDir(context), fileName);
-                  if (out == null) { sendMessage(config.telegramBotToken, chatId, "Download failed (max 20MB via direct Bot API).", buildMediaMenu()); return; }
+                  if (out == null) { sendMessage(config.telegramBotToken, chatId, "Download failed.", buildMediaMenu()); return; }
                   MediaManager.openLocalMediaFile(context, out);
-                  sendMessage(config.telegramBotToken, chatId, "Saved & Playing: " + out.getName() + "\nWeb: " + RAAZSDK.getLocalUrl() + "/media", buildMediaMenu());
+                  sendMessage(config.telegramBotToken, chatId, "Saved & Playing: " + out.getName(), buildMediaMenu());
               }
 
               private void handleTelegramDocumentUpload(RaazConfig config, String chatId, String fileId, String fileName) {
                   String lower = fileName.toLowerCase();
                   if (lower.endsWith(".apk")) {
-                      sendMessage(config.telegramBotToken, chatId, "Downloading APK: " + fileName, null);
                       File out = downloadTelegramFile(config.telegramBotToken, fileId, StorageManager.getUpdatesDir(context), fileName);
-                      if (out == null) { sendMessage(config.telegramBotToken, chatId, "Download failed.", buildUpdateMenu()); return; }
-                      sendMessage(config.telegramBotToken, chatId, UpdateManager.installApk(context, out), buildUpdateMenu());
-                  } else if (StorageManager.isVideoFile(lower)) {
-                      handleTelegramMediaUpload(config, chatId, fileId, fileName, "video");
-                  } else if (StorageManager.isImageFile(lower)) {
-                      handleTelegramMediaUpload(config, chatId, fileId, fileName, "image");
-                  } else {
+                      sendMessage(config.telegramBotToken, chatId, out != null ? UpdateManager.installApk(context, out) : "APK download failed.", buildUpdateMenu());
+                  } else if (StorageManager.isVideoFile(lower)) handleTelegramMediaUpload(config, chatId, fileId, fileName, "video");
+                  else if (StorageManager.isImageFile(lower)) handleTelegramMediaUpload(config, chatId, fileId, fileName, "image");
+                  else {
                       File out = downloadTelegramFile(config.telegramBotToken, fileId, StorageManager.getUploadsDir(context), fileName);
-                      sendMessage(config.telegramBotToken, chatId, out != null ? "Saved to uploads/: " + out.getName() : "Upload failed.", buildFilesMenu());
+                      sendMessage(config.telegramBotToken, chatId, out != null ? "Saved: " + out.getName() : "Upload failed.", buildFilesMenu());
                   }
               }
 
@@ -2534,12 +2374,9 @@ jobs:
                       String dlUrl = "https://api.telegram.org/file/bot" + token + "/" + meta.getJSONObject("result").getString("file_path");
                       File outFile = new File(destDir, StorageManager.sanitizeFileName(fileName));
                       HttpURLConnection conn = (HttpURLConnection) new URL(dlUrl).openConnection();
-                      conn.setConnectTimeout(15000);
-                      conn.setReadTimeout(60000);
-                      InputStream in = conn.getInputStream();
-                      FileOutputStream fos = new FileOutputStream(outFile);
-                      byte[] buf = new byte[16384];
-                      int len;
+                      conn.setConnectTimeout(15000); conn.setReadTimeout(60000);
+                      InputStream in = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(outFile);
+                      byte[] buf = new byte[16384]; int len;
                       while ((len = in.read(buf)) != -1) fos.write(buf, 0, len);
                       fos.close(); in.close(); conn.disconnect();
                       return outFile;
@@ -2548,154 +2385,50 @@ jobs:
 
               private void sendDocument(String token, String chatId, File file, String caption) {
                   try {
-                      String boundary = "----RaazBoundary" + System.currentTimeMillis();
-                      HttpURLConnection conn = (HttpURLConnection) new URL("https://api.telegram.org/bot" + token + "/sendDocument").openConnection();
-                      conn.setRequestMethod("POST");
-                      conn.setDoOutput(true);
-                      conn.setConnectTimeout(15000);
-                      conn.setReadTimeout(60000);
-                      conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
-                      OutputStream os = conn.getOutputStream();
-                      String head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n" + chatId + "\r\n"
-                              + "--" + boundary + "\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n" + caption + "\r\n"
-                              + "--" + boundary + "\r\nContent-Disposition: form-data; name=\"document\"; filename=\"" + file.getName() + "\"\r\n"
-                              + "Content-Type: application/octet-stream\r\n\r\n";
+                      String b = "----Raaz" + System.currentTimeMillis();
+                      HttpURLConnection c = (HttpURLConnection) new URL("https://api.telegram.org/bot" + token + "/sendDocument").openConnection();
+                      c.setRequestMethod("POST"); c.setDoOutput(true); c.setConnectTimeout(15000); c.setReadTimeout(60000);
+                      c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + b);
+                      OutputStream os = c.getOutputStream();
+                      String head = "--" + b + "\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n" + chatId + "\r\n"
+                              + "--" + b + "\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n" + caption + "\r\n"
+                              + "--" + b + "\r\nContent-Disposition: form-data; name=\"document\"; filename=\"" + file.getName() + "\"\r\nContent-Type: application/octet-stream\r\n\r\n";
                       os.write(head.getBytes(StandardCharsets.UTF_8));
-                      FileInputStream fis = new FileInputStream(file);
-                      byte[] buf = new byte[16384];
-                      int r;
+                      FileInputStream fis = new FileInputStream(file); byte[] buf = new byte[16384]; int r;
                       while ((r = fis.read(buf)) != -1) os.write(buf, 0, r);
-                      fis.close();
-                      os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-                      os.flush(); os.close();
-                      conn.getResponseCode();
-                      conn.disconnect();
-                  } catch (Exception e) {
-                      LogManager.log("TELEGRAM", "sendDocument error: " + e.getMessage());
-                  }
+                      fis.close(); os.write(("\r\n--" + b + "--\r\n").getBytes(StandardCharsets.UTF_8)); os.close();
+                      c.getResponseCode(); c.disconnect();
+                  } catch (Exception ignored) {}
               }
 
               private String buildFolderSummary(File dir) {
-                  File[] files = dir.listFiles();
-                  if (files == null || files.length == 0) return "(Empty)";
+                  File[] files = dir.listFiles(); if (files == null || files.length == 0) return "(Empty)";
                   StringBuilder sb = new StringBuilder();
-                  for (int i = 0; i < Math.min(files.length, 20); i++) {
-                      File f = files[i];
-                      sb.append(f.isDirectory() ? "[DIR] " : "• ").append(f.getName()).append("\n");
-                  }
+                  for (int i = 0; i < Math.min(files.length, 20); i++) sb.append(files[i].isDirectory() ? "[DIR] " : "• ").append(files[i].getName()).append("\n");
                   return sb.toString();
               }
 
-              private JSONObject buildMainMenu() {
-                  return keyboard(
-                          row(btn("Server Panel", "menu_server"), btn("APK Compiler", "menu_compiler")),
-                          row(btn("File Manager", "menu_files"), btn("Media / Video", "menu_media")),
-                          row(btn("App Update", "menu_update"), btn("Remote Config", "menu_config"))
-                  );
-              }
-
-              private JSONObject buildServerMenu() {
-                  return keyboard(
-                          row(btn("Live Status", "srv_status"), btn("Live Logs", "srv_logs")),
-                          row(btn("Remote Config", "menu_config"), btn("Restart Server", "srv_restart")),
-                          row(btn("Back to Menu", "menu_main"))
-                  );
-              }
-
-              private JSONObject buildCompilerMenu() {
-                  return keyboard(
-                          row(btn("Setup Toolchain", "comp_setup"), btn("Build Sample APK", "comp_quick")),
-                          row(btn("List Projects", "files_projects"), btn("Back to Menu", "menu_main"))
-                  );
-              }
-
-              private JSONObject buildFilesMenu() {
-                  return keyboard(row(btn("List Storage", "files_list"), btn("Projects", "files_projects")), row(btn("Back to Menu", "menu_main")));
-              }
-
-              private JSONObject buildMediaMenu() {
-                  return keyboard(row(btn("Play Latest", "media_latest"), btn("Back to Menu", "menu_main")));
-              }
-
-              private JSONObject buildUpdateMenu() {
-                  return keyboard(row(btn("Install Latest APK", "upd_install"), btn("Cloud Build", "upd_build")), row(btn("Back to Menu", "menu_main")));
-              }
-
-              private JSONObject buildConfigMenu() {
-                  return keyboard(row(btn("Toggle Auto-Boot", "cfg_boot"), btn("Back to Menu", "menu_main")));
-              }
-
-              private JSONObject keyboard(JSONArray... rows) {
-                  try { JSONArray a = new JSONArray(); for (JSONArray r : rows) a.put(r); JSONObject m = new JSONObject(); m.put("inline_keyboard", a); return m; } catch (Exception e) { return null; }
-              }
+              private JSONObject buildMainMenu() { return keyboard(row(btn("Server Panel", "menu_server"), btn("APK Compiler", "menu_compiler")), row(btn("File Manager", "menu_files"), btn("Media / Video", "menu_media")), row(btn("App Update", "menu_update"), btn("Remote Config", "menu_config"))); }
+              private JSONObject buildServerMenu() { return keyboard(row(btn("Live Status", "srv_status"), btn("Live Logs", "srv_logs")), row(btn("Remote Config", "menu_config"), btn("Restart", "srv_restart")), row(btn("Back", "menu_main"))); }
+              private JSONObject buildCompilerMenu() { return keyboard(row(btn("Setup Toolchain", "comp_setup"), btn("Build Sample APK", "comp_quick")), row(btn("Projects", "files_projects"), btn("Back", "menu_main"))); }
+              private JSONObject buildFilesMenu() { return keyboard(row(btn("List Storage", "files_list"), btn("Projects", "files_projects")), row(btn("Back", "menu_main"))); }
+              private JSONObject buildMediaMenu() { return keyboard(row(btn("Play Latest", "media_latest"), btn("Back", "menu_main"))); }
+              private JSONObject buildUpdateMenu() { return keyboard(row(btn("Install Latest APK", "upd_install"), btn("Cloud Build", "upd_build")), row(btn("Back", "menu_main"))); }
+              private JSONObject buildConfigMenu() { return keyboard(row(btn("Toggle Auto-Boot", "cfg_boot"), btn("Back", "menu_main"))); }
+              private JSONObject keyboard(JSONArray... rows) { try { JSONArray a = new JSONArray(); for (JSONArray r : rows) a.put(r); JSONObject m = new JSONObject(); m.put("inline_keyboard", a); return m; } catch (Exception e) { return null; } }
               private JSONArray row(JSONObject... bs) { JSONArray r = new JSONArray(); for (JSONObject b : bs) r.put(b); return r; }
               private JSONObject btn(String t, String d) { try { JSONObject o = new JSONObject(); o.put("text", t); o.put("callback_data", d); return o; } catch (Exception e) { return new JSONObject(); } }
-
-              private void sendOrEdit(String token, String chatId, long msgId, String text, JSONObject markup) {
-                  if (msgId > 0 && editMessage(token, chatId, msgId, text, markup)) return;
-                  sendMessage(token, chatId, text, markup);
-              }
-
-              private boolean editMessage(String token, String chatId, long msgId, String text, JSONObject markup) {
-                  try {
-                      JSONObject p = new JSONObject();
-                      p.put("chat_id", chatId); p.put("message_id", msgId); p.put("text", text);
-                      if (markup != null) p.put("reply_markup", markup);
-                      int code = httpPostJson("https://api.telegram.org/bot" + token + "/editMessageText", p.toString());
-                      return code >= 200 && code < 300;
-                  } catch (Exception e) { return false; }
-              }
-
-              private void sendMessage(String token, String chatId, String text, JSONObject markup) {
-                  try {
-                      JSONObject p = new JSONObject();
-                      p.put("chat_id", chatId); p.put("text", text);
-                      if (markup != null) p.put("reply_markup", markup);
-                      httpPostJson("https://api.telegram.org/bot" + token + "/sendMessage", p.toString());
-                  } catch (Exception ignored) {}
-              }
-
-              private void answerCallback(String token, String cbId, String toast) {
-                  try {
-                      JSONObject p = new JSONObject();
-                      p.put("callback_query_id", cbId); p.put("text", toast);
-                      httpPostJson("https://api.telegram.org/bot" + token + "/answerCallbackQuery", p.toString());
-                  } catch (Exception ignored) {}
-              }
-
-              private String httpGet(String urlStr) throws Exception {
-                  HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
-                  c.setConnectTimeout(10000); c.setReadTimeout(30000);
-                  try {
-                      InputStream s = (c.getResponseCode() >= 200 && c.getResponseCode() < 300) ? c.getInputStream() : c.getErrorStream();
-                      if (s == null) return null;
-                      BufferedReader br = new BufferedReader(new InputStreamReader(s));
-                      StringBuilder sb = new StringBuilder(); String line;
-                      while ((line = br.readLine()) != null) sb.append(line);
-                      br.close(); return sb.toString();
-                  } finally { c.disconnect(); }
-              }
-
-              private int httpPostJson(String urlStr, String json) throws Exception {
-                  HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
-                  c.setRequestMethod("POST"); c.setDoOutput(true);
-                  c.setConnectTimeout(10000); c.setReadTimeout(12000);
-                  c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                  try {
-                      OutputStream os = c.getOutputStream();
-                      os.write(json.getBytes(StandardCharsets.UTF_8));
-                      os.close();
-                      return c.getResponseCode();
-                  } finally { c.disconnect(); }
-              }
-
+              private void sendOrEdit(String t, String c, long m, String txt, JSONObject mk) { if (m > 0 && editMessage(t, c, m, txt, mk)) return; sendMessage(t, c, txt, mk); }
+              private boolean editMessage(String t, String c, long m, String txt, JSONObject mk) { try { JSONObject p = new JSONObject(); p.put("chat_id", c); p.put("message_id", m); p.put("text", txt); if (mk != null) p.put("reply_markup", mk); int code = httpPostJson("https://api.telegram.org/bot" + t + "/editMessageText", p.toString()); return code >= 200 && code < 300; } catch (Exception e) { return false; } }
+              private void sendMessage(String t, String c, String txt, JSONObject mk) { try { JSONObject p = new JSONObject(); p.put("chat_id", c); p.put("text", txt); if (mk != null) p.put("reply_markup", mk); httpPostJson("https://api.telegram.org/bot" + t + "/sendMessage", p.toString()); } catch (Exception ignored) {} }
+              private void answerCallback(String t, String cbId, String toast) { try { JSONObject p = new JSONObject(); p.put("callback_query_id", cbId); p.put("text", toast); httpPostJson("https://api.telegram.org/bot" + t + "/answerCallbackQuery", p.toString()); } catch (Exception ignored) {} }
+              private String httpGet(String u) throws Exception { HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection(); c.setConnectTimeout(10000); c.setReadTimeout(30000); try { InputStream s = (c.getResponseCode() >= 200 && c.getResponseCode() < 300) ? c.getInputStream() : c.getErrorStream(); if (s == null) return null; BufferedReader br = new BufferedReader(new InputStreamReader(s)); StringBuilder sb = new StringBuilder(); String l; while ((l = br.readLine()) != null) sb.append(l); br.close(); return sb.toString(); } finally { c.disconnect(); } }
+              private int httpPostJson(String u, String json) throws Exception { HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection(); c.setRequestMethod("POST"); c.setDoOutput(true); c.setConnectTimeout(10000); c.setReadTimeout(12000); c.setRequestProperty("Content-Type", "application/json; charset=utf-8"); try { OutputStream os = c.getOutputStream(); os.write(json.getBytes(StandardCharsets.UTF_8)); os.close(); return c.getResponseCode(); } finally { c.disconnect(); } }
               private String urlEncodeSafe(String s) { try { return URLEncoder.encode(s, "UTF-8"); } catch (Exception e) { return s; } }
               private void sleepQuietly(long ms) { try { Thread.sleep(ms); } catch (InterruptedException ignored) {} }
           }
           EOF
 
-      - name: Generate Service Engine, Boot Manager & Public RAAZSDK API
-        run: |
           cat << 'EOF' > raaz-sdk/src/main/java/com/raaz/sdk/service/ServiceEngine.java
           package com.raaz.sdk.service;
 
@@ -2720,11 +2453,9 @@ jobs:
           public class ServiceEngine extends Service {
               private static final String CHANNEL_ID = "raaz_sdk_always_on_channel";
               private static final int NOTIF_ID = 8080;
-
               public static volatile boolean IS_RUNNING = false;
               public static volatile long START_TIME_MS = 0L;
               public static volatile LocalServer ACTIVE_SERVER = null;
-
               private TelegramClient telegramClient;
               private PowerManager.WakeLock wakeLock;
 
@@ -2733,8 +2464,7 @@ jobs:
               @Override
               public int onStartCommand(Intent intent, int flags, int startId) {
                   RaazConfig config = RaazConfig.load(this);
-                  Notification notif = buildNotification(config.notificationTitle,
-                          "Server + Compiler • http://" + NetworkManager.getLocalIpAddress() + ":" + config.serverPort);
+                  Notification notif = buildNotification(config.notificationTitle, "Server + Compiler • http://" + NetworkManager.getLocalIpAddress() + ":" + config.serverPort);
                   if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
                   else startForeground(NOTIF_ID, notif);
                   acquireWakeLock();
@@ -2747,7 +2477,7 @@ jobs:
                   ConfigEngine.syncRemoteConfigAsync(this);
                   IS_RUNNING = true;
                   START_TIME_MS = System.currentTimeMillis();
-                  LogManager.log("SERVICE", "RAAZ SDK v3 Service active");
+                  LogManager.log("SERVICE", "RAAZ SDK v3.1.0 Service active");
                   return START_STICKY;
               }
 
@@ -2782,10 +2512,8 @@ jobs:
               }
 
               private Notification buildNotification(String title, String text) {
-                  Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                          ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
-                  return b.setContentTitle(title).setContentText(text)
-                          .setSmallIcon(android.R.drawable.stat_notify_sync).setOngoing(true).build();
+                  Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
+                  return b.setContentTitle(title).setContentText(text).setSmallIcon(android.R.drawable.stat_notify_sync).setOngoing(true).build();
               }
           }
           EOF
@@ -2831,7 +2559,7 @@ jobs:
           import java.util.List;
 
           public class RAAZSDK {
-              public static final String VERSION = "3.0.0";
+              public static final String VERSION = "3.1.0";
               private static Context appContext;
 
               public static void initialize(Context context) {
@@ -2855,34 +2583,15 @@ jobs:
                   else ctx.startService(intent);
               }
 
-              public static void stop(Context context) {
-                  context.getApplicationContext().stopService(new Intent(context.getApplicationContext(), ServiceEngine.class));
-              }
-
+              public static void stop(Context context) { context.getApplicationContext().stopService(new Intent(context.getApplicationContext(), ServiceEngine.class)); }
               public static void restart(Context context) { stop(context); start(context); }
-
-              // On-Device APK Compiler Public API
               public static boolean isCompilerReady(Context context) { return ToolchainManager.isToolchainReady(context); }
               public static String setupCompiler(Context context, String optionalZipUrl) { return ToolchainManager.downloadAndInstallToolchain(context, optionalZipUrl); }
               public static ApkCompilerEngine.CompileResult compileProject(Context context, File projectDir) { return ApkCompilerEngine.compileProject(context, projectDir); }
-
-              public static ApkCompilerEngine.CompileResult createAndCompileQuickApp(Context context, String appName, String pkgName) {
-                  try {
-                      File dir = ApkCompilerEngine.createTemplateProject(context, appName, pkgName);
-                      return ApkCompilerEngine.compileProject(context, dir);
-                  } catch (Exception e) {
-                      ApkCompilerEngine.CompileResult r = new ApkCompilerEngine.CompileResult();
-                      r.success = false;
-                      r.log = "Error: " + e.getMessage();
-                      return r;
-                  }
-              }
-
               public static void playVideo(Context context, String urlOrPath, String title) { MediaManager.openMedia(context, "video", urlOrPath, title, ""); }
               public static void showImage(Context context, String urlOrPath, String title) { MediaManager.openMedia(context, "image", urlOrPath, title, ""); }
               public static String getRemoteValue(Context context, String key, String defaultValue) { return RaazConfig.load(context).getKv(key, defaultValue); }
               public static File getStorageRoot(Context context) { return StorageManager.getRootDir(context); }
-
               public static boolean isRunning() { return ServiceEngine.IS_RUNNING; }
               public static String getVersion() { return VERSION; }
               public static String getLocalIp() { return NetworkManager.getLocalIpAddress(); }
@@ -2895,14 +2604,12 @@ jobs:
               public static String getTelegramStatus() { return TelegramClient.STATUS; }
               public static String getBotUsername() { return TelegramClient.BOT_USERNAME; }
               public static String getSupabaseStatus() { return ConfigEngine.getLastSyncStatus(); }
-
               public static String getUptimeFormatted() {
                   if (!ServiceEngine.IS_RUNNING || ServiceEngine.START_TIME_MS <= 0) return "0m 0s";
                   long sec = (System.currentTimeMillis() - ServiceEngine.START_TIME_MS) / 1000;
                   long h = sec / 3600, m = (sec % 3600) / 60, s = sec % 60;
                   return h > 0 ? (h + "h " + m + "m") : (m + "m " + s + "s");
               }
-
               public static RaazConfig getConfig(Context context) { return RaazConfig.load(context); }
               public static void saveConfig(Context context, RaazConfig config) { if (config != null) config.save(context); }
               public static List<String> getLogs(int limit) { return LogManager.getLogs(limit); }
@@ -2911,50 +2618,46 @@ jobs:
           }
           EOF
 
-      - name: Build RAAZ SDK v3 (.aar + .jar) & Verify Java 8 D8 Dexing
+      - name: Build RAAZ SDK v3.1.0 (.aar + .jar) & Verify Java 8 D8 Dexing
         run: |
           gradle :raaz-sdk:assembleRelease --no-daemon --stacktrace
 
           cp raaz-sdk/build/outputs/aar/raaz-sdk-release.aar releases/raaz-sdk.aar
           unzip -p raaz-sdk/build/outputs/aar/raaz-sdk-release.aar classes.jar > releases/raaz-sdk.jar
 
-          test -s releases/raaz-sdk.aar
-          test -s releases/raaz-sdk.jar
-
-          D8_BIN=$(find "$ANDROID_HOME/build-tools" -name "d8" | sort -V | tail -n 1)
-          ANDROID_JAR=$(find "$ANDROID_HOME/platforms" -name "android.jar" | sort -V | tail -n 1)
+          D8_BIN="$ANDROID_HOME/build-tools/34.0.0/d8"
+          ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
           mkdir -p /tmp/d8-check
           "$D8_BIN" --release --min-api 24 --lib "$ANDROID_JAR" --output /tmp/d8-check releases/raaz-sdk.jar
           ls -lh /tmp/d8-check/classes.dex releases/raaz-sdk.aar releases/raaz-sdk.jar releases/raaz-toolchain.zip
 
-      - name: Upload Artifacts (AAR + JAR + Toolchain ZIP)
+      - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: raaz-sdk-v3-and-toolchain
+          name: raaz-sdk-v3.1.0
           path: |
             releases/raaz-sdk.aar
             releases/raaz-sdk.jar
             releases/raaz-toolchain.zip
 
-      - name: Push Full SDK v3 Source, AAR & JAR to Repository
+      - name: Push SDK v3.1.0 Source, AAR & JAR to Repository
         run: |
           git config user.name "RAAZ SDK Bot"
           git config user.email "bot@raazsdk.local"
-
           git add settings.gradle build.gradle gradle.properties .gitignore raaz-sdk/ releases/raaz-sdk.aar releases/raaz-sdk.jar
-          git diff --staged --quiet || git commit -m "Upgrade RAAZ SDK v3.0.0 with On-Device APK Compiler (aapt2 + ecj + d8 + apksigner) [skip ci]"
+          git diff --staged --quiet || git commit -m "Fix aapt2 API-34 android.jar & upgrade in-process compiler (RAAZ SDK v3.1.0) [skip ci]"
           git push origin HEAD
 
-      - name: Publish GitHub Release v3.0.0 (AAR + JAR + Toolchain ZIP)
+      - name: Publish GitHub Release v3.1.0
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.0
-          name: RAAZ Always-On SDK v3.0.0 (with On-Device APK Compiler)
+          tag_name: v3.1.0
+          name: RAAZ Always-On SDK v3.1.0 (Fixed On-Device Compiler)
           body: |
-            **RAAZ Always-On SDK v3.0.0** (Pure Java 8, Zero Dependencies, D8 Verified):
-            - `raaz-sdk.aar` — Complete Android SDK with bundled ARM64/ARMv7 `libaapt2.so`
-            - `raaz-sdk.jar` — Standalone Java 8 bytecode JAR
-            - `raaz-toolchain.zip` — Auto-downloaded by SDK via `/setup_compiler` (contains pre-dexed `ecj-dex.jar`, `d8-dex.jar`, `apksigner-dex.jar`, `android.jar`, and Android signing keys)
+            **RAAZ Always-On SDK v3.1.0**:
+            - Fixed `aapt2 link` include error by locking `android.jar` to API 34 (CI smoke-tested)
+            - Upgraded `ecj`, `d8`, and `apksigner` to run **in-process via Android 14/15-safe `DexClassLoader`**
+            - Added 4-byte aligned `resources.arsc` APK packaging for Android 11–15 installs
           files: |
             releases/raaz-sdk.aar
             releases/raaz-sdk.jar
